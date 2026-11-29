@@ -148,6 +148,25 @@ test('discoverAgents reads only agent-tagged frontmatter', () => {
   assert.equal(a[0].name, 'email-drafter');
 });
 
+test('agent purposes: the operator translation for the UI locale wins, the frontmatter stands otherwise', () => {
+  const file = path.join(root, 'agents', 'custom', '_descriptions.fr.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ 'email-drafter': 'Rédige des e-mails', ghost: 'nobody' }));
+  const prev = aios.resolvedLocale();
+  try {
+    aios.setSystemLocale('fr');
+    if (aios.resolvedLocale() !== 'fr') return;   // a shell.json pinning another locale: nothing to check
+    assert.equal(aios.discoverAgents().length, 1, 'the translation file is not an agent');
+    assert.equal(aios.discoverAgents()[0].description, 'Rédige des e-mails');
+    assert.equal(aios.hatAgent('email-drafter')?.desc, 'Rédige des e-mails');
+    aios.setSystemLocale('en');
+    assert.equal(aios.discoverAgents()[0].description, 'Drafts emails', 'no en file: frontmatter');
+  } finally {
+    aios.setSystemLocale(prev);
+    fs.rmSync(file);
+  }
+});
+
 test('pluginCatalog: the AIOS anchor is real + installable, partners are guarded', () => {
   const cat = aios.pluginCatalog();
   const aiosPlugin = cat.find((p) => p.id === 'aios@the-aios');

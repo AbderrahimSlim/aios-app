@@ -353,7 +353,37 @@ function discoverAgentsUncached(): Agent[] {
   }
   return out.sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
 }
-export const discoverAgents = ttlMemo(discoverAgentsUncached, 5000);
+const discoverAgentsRaw = ttlMemo(discoverAgentsUncached, 5000);
+/* The purpose shown with an agent, in the UI's language when the operator has translated it (agentDescriptionOverlay).
+   The overlay is applied outside the memo so a locale switch shows at once. */
+export const discoverAgents = (): Agent[] => {
+  const o = agentDescriptionOverlay();
+  return discoverAgentsRaw().map((a) => (o[a.name] ? { ...a, description: o[a.name] } : a));
+};
+
+/**
+ * Operator-owned translations of agent purposes: `agents/custom/_descriptions.<locale>.json`, `{ "<agent name>": "<purpose>" }`,
+ * read for the resolved UI locale. It lives under `custom/`, which `/aios:update` never syncs, so a translated BUNDLED agent
+ * keeps its translation across updates; an agent absent from the file keeps its own frontmatter description. The `_` prefix
+ * keeps it out of agent discovery. Re-read at most every 5 s.
+ */
+let descOverlay: { file: string; at: number; map: Record<string, string> } | null = null;
+export function agentDescriptionOverlay(): Record<string, string> {
+  const root = frameworkRoot();
+  if (!root) return {};
+  const file = path.join(root, 'agents', 'custom', `_descriptions.${resolvedLocale()}.json`);
+  const now = Date.now();
+  if (descOverlay && descOverlay.file === file && now - descOverlay.at < 5000) return descOverlay.map;
+  const map: Record<string, string> = {};
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' && v.trim()) map[k] = v.trim();
+    }
+  } catch { /* no translation file, or not JSON: frontmatter descriptions stand */ }
+  descOverlay = { file, at: now, map };
+  return map;
+}
 
 /**
  * The agent a hat line names (#109), by the framework's own rule: a file agents/**\/<name>.md exists (README and _-prefixed
@@ -372,8 +402,8 @@ export function hatAgent(name: string, listed?: string[]): { name: string; desc:
   const rel = hits.find((r) => r.split(/[\\/]/)[0] === 'custom') ?? hits[0];   // custom/ overrides a bundled agent of the same name, as the framework says
   if (!rel) return null;
   const filePath = path.join(base, rel);
-  let desc = '';
-  try { desc = parseFrontmatter(fs.readFileSync(filePath, 'utf8')).description ?? ''; } catch { /* no frontmatter */ }
+  let desc = agentDescriptionOverlay()[name] ?? '';   // the operator's translation first
+  if (!desc) { try { desc = parseFrontmatter(fs.readFileSync(filePath, 'utf8')).description ?? ''; } catch { /* no frontmatter */ } }
   if (!desc) {
     for (const idx of [path.join(base, 'custom', '_index.md'), path.join(base, '_index.md')]) {
       try {
