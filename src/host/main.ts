@@ -65,7 +65,11 @@ async function start(): Promise<void> {
   const port = Number(process.env.AIOS_HOST_PORT || 4800);
   const bind = process.env.AIOS_HOST_BIND || '127.0.0.1';
   const { Gateway } = await import('./gateway');
-  const gw = new Gateway({ port, bind, home: HOST_HOME, platform: process.platform, version: app.getVersion() }, bridge);
+  /* The voice assistant's name ("name" in jarvis.json; Jarvis by default): shown by the pages, the
+     routines and the persona. Read once at start: renaming takes a host restart. */
+  const { assistantIdentity } = await import('../jarvis/identity');
+  const who = assistantIdentity(HOST_HOME);
+  const gw = new Gateway({ port, bind, home: HOST_HOME, platform: process.platform, version: app.getVersion(), assistant: who.name }, bridge);
   await gw.start();
 
   /* The unmodified main process: registers its ~150 IPC handlers, the command bus, the panel host. */
@@ -81,7 +85,7 @@ async function start(): Promise<void> {
       if (roots?.framework) {
         const { startJarvis } = await import('../jarvis/host');
         jarvis = startJarvis({
-          hostHome: HOST_HOME, framework: roots.framework, broadcast: emitAll,
+          hostHome: HOST_HOME, framework: roots.framework, broadcast: emitAll, identity: who,
           listNodes: () => gw.nodes.list().map((n) => ({ id: n.id, machine: n.machine, capabilities: n.capabilities.length })),
           mcpServers: {
             'aios-nodes': {
@@ -129,7 +133,7 @@ async function start(): Promise<void> {
     if (roots?.framework) {
       const framework = roots.framework;
       const { Scheduler, activity, INBOX } = await import('./scheduler');
-      const sched = new Scheduler({ framework, hostHome: HOST_HOME, isLive: (n) => gw.isLive(n), liveCount: (p) => gw.liveCount(p), askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
+      const sched = new Scheduler({ framework, hostHome: HOST_HOME, isLive: (n) => gw.isLive(n), liveCount: (p) => gw.liveCount(p), assistantName: who.name, askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
       if (process.env.AIOS_SCHEDULER !== '0') sched.start();
       /* aios-brain: the vault as a remote MCP connector (own loopback port, published alone by Funnel). */
       if (process.env.AIOS_BRAIN !== '0') {
@@ -144,16 +148,19 @@ async function start(): Promise<void> {
         const { Distiller } = await import('./distiller');
         new Distiller({ framework, hostHome: HOST_HOME, idleMinutes: Number(mem.idleMinutes) || 15, maxPerHour: Number(mem.maxPerHour) || 6, maxFiveHourPct: Number(mem.maxFiveHourPct) || 70 }).start();
       }
-      /* Optional: keep a session named "jarvis-mobile" alive, to pick up from the Claude app (Remote Control). */
+      /* Optional: keep a session named "<assistant>-mobile" (jarvis-mobile by default) alive, to pick up from
+         the Claude app (Remote Control). After a rename, the old "jarvis-mobile" is no longer kept: it ends
+         on its own or is closed from the Sessions tab. */
       if (readJson('jarvis.json').mobileSession === true) {
+        const mobile = who.mobileSession;
         const keep = () => {
-          if (gw.isLive('jarvis-mobile') || sched.blocked()) return;
+          if (gw.isLive(mobile) || sched.blocked()) return;
           try {
             fs.mkdirSync(INBOX, { recursive: true });
             const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
-            fs.writeFileSync(path.join(INBOX, `${stamp}-jarvis-mobile.json`), JSON.stringify({ name: 'jarvis-mobile', task: "Tu es la session mobile de Jarvis : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.", tier: 'scale', effort: 'medium' }));
-            activity(HOST_HOME, 'bus', 'session « jarvis-mobile » relancée pour l’app Claude');
-          } catch (e) { console.error('[host] jarvis-mobile keep-alive:', e); }   // a timer must never crash the host
+            fs.writeFileSync(path.join(INBOX, `${stamp}-${mobile}.json`), JSON.stringify({ name: mobile, task: `Tu es la session mobile de ${who.name} : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.`, tier: 'scale', effort: 'medium' }));
+            activity(HOST_HOME, 'bus', `session « ${mobile} » relancée pour l’app Claude`);
+          } catch (e) { console.error(`[host] ${mobile} keep-alive:`, e); }   // a timer must never crash the host
         };
         setTimeout(keep, 60_000);
         setInterval(keep, 5 * 60_000).unref();

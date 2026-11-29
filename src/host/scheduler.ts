@@ -32,6 +32,8 @@ export interface SchedulerDeps {
   isLive: (name: string) => boolean;
   liveCount: (prefix: string) => number;
   askJarvis?: (text: string) => void;
+  /** The voice assistant's display name (jarvis/identity.ts), for the messages; default: Jarvis. */
+  assistantName?: string;
 }
 
 /** The spawn inbox the command bus watches (main/commandBus inboxDir: always ~/.aios/spawn-inbox). */
@@ -169,10 +171,11 @@ export class Scheduler {
 
   private run(r: Routine, now: Date): void {
     if (r.via === 'jarvis') {
-      if (!this.d.askJarvis) { this.next(r, now, 'fail', 'Jarvis n’est pas démarré'); return; }
+      const who = this.d.assistantName || 'Jarvis';
+      if (!this.d.askJarvis) { this.next(r, now, 'fail', `${who} n’est pas démarré`); return; }
       this.d.askJarvis(`[Routine « ${r.slug} »] ${r.task}`);
-      activity(this.d.hostHome, 'routine', `« ${r.slug} » demandée à Jarvis`);
-      this.next(r, now, 'ok', `demandée à Jarvis le ${now.toLocaleString('fr-FR')}`);
+      activity(this.d.hostHome, 'routine', `« ${r.slug} » demandée à ${who}`);
+      this.next(r, now, 'ok', `demandée à ${who} le ${now.toLocaleString('fr-FR')}`);
       return;
     }
     const req: Record<string, unknown> = { name: `routine-${r.slug}`, task: `${r.agent ? `Mets le hat ${r.agent}. ` : ''}${r.task}\n\nC'est une routine planifiée : fais le travail, écris le résultat dans le vault, puis termine.` };

@@ -34,6 +34,7 @@ export interface ConductorOptions {
   model?: string;             // default: sonnet (the alias tracks the latest Sonnet)
   effort?: string;            // default: high
   mcpConfig: string;
+  agentName?: string;         // CLAUDE_AGENT_NAME (identity.ts); default: jarvis
 }
 
 /** The real claude executable. On Windows the npm `.cmd` shim mangles arguments through cmd.exe, so the .exe is preferred. */
@@ -82,7 +83,7 @@ export class Conductor extends EventEmitter {
     if (this.sessionId && !this.resumeFailed) args.push('--resume', this.sessionId);
     const env = { ...process.env };
     delete env.CLAUDE_CODE_CHILD_SESSION;          // an inherited marker would turn transcript saving off
-    env.CLAUDE_AGENT_NAME = 'jarvis';
+    env.CLAUDE_AGENT_NAME = this.o.agentName || 'jarvis';
     this.emitEv({ type: 'status', state: 'starting' });
     const p = spawn(findClaude(), args, { cwd: this.o.workspace, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.proc = p;

@@ -52,6 +52,9 @@ export class NodeBroker {
   /** The machine of the device the operator last spoke from (set by the Jarvis panel). */
   activeMachine: () => string | null = () => null;
   onChange: () => void = () => undefined;
+  /** The voice assistant's display name, sent to each node after it registers (its dialogs and notifications
+      show it). A node that does not know `hello` ignores it. */
+  assistant = 'Jarvis';
 
   constructor() { setInterval(() => this.expire(), 1000).unref(); }
 
@@ -79,6 +82,7 @@ export class NodeBroker {
         if (old && old.ws !== ws) old.ws.close(4003, 'replaced');
         this.nodes.set(conn.id, conn);
         console.log(`[nodes] ${conn.machine} online with ${conn.caps.length} capabilities`);
+        try { ws.send(JSON.stringify({ t: 'hello', assistant: this.assistant })); } catch { /* closing */ }
         this.onChange();
         this.pump();
         return;

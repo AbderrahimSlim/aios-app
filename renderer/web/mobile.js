@@ -39,7 +39,9 @@
   })();
 
   // ── tabs ────────────────────────────────────────────────────────────────────────────────────
-  const TITLES = { jarvis: 'Jarvis', actions: 'Actions', today: 'Aujourd’hui', sessions: 'Sessions' };
+  /* The voice assistant's name (jarvis.json "name", given by the host); the tab's id stays "jarvis". */
+  const ASSISTANT = (window.__AIOS_HOST__ && typeof window.__AIOS_HOST__.assistant === 'string' && window.__AIOS_HOST__.assistant) || 'Jarvis';
+  const TITLES = { jarvis: ASSISTANT, actions: 'Actions', today: 'Aujourd’hui', sessions: 'Sessions' };
   let tab = 'jarvis';
   let sessionsTimer = null;
   function show(next) {
@@ -740,7 +742,7 @@
     const mic = $('jarvis-mic');
     if (mic) { mic.innerHTML = ICON_MIC; mic.setAttribute('aria-label', 'Micro'); }
     const stop = mic && mic.nextElementSibling;
-    if (stop && stop.tagName === 'BUTTON') { stop.innerHTML = ICON_STOP; stop.setAttribute('aria-label', 'Arrêter Jarvis'); }
+    if (stop && stop.tagName === 'BUTTON') { stop.innerHTML = ICON_STOP; stop.setAttribute('aria-label', `Arrêter ${ASSISTANT}`); }
   });
 
   let start = 'jarvis';

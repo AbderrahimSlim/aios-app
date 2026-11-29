@@ -17,6 +17,8 @@
     return e;
   };
 
+  /* The assistant's display name, from the host (jarvis.json "name"); the code itself keeps "jarvis". */
+  const NAME = (window.__AIOS_HOST__ && typeof window.__AIOS_HOST__.assistant === 'string' && window.__AIOS_HOST__.assistant) || 'Jarvis';
   let state = { stt: 'browser', tts: 'browser', language: 'fr' };
   let current = null;              // the jarvis bubble being written
   const tools = new Map();
@@ -24,9 +26,9 @@
   let speaking = false;
 
   // ── UI ──────────────────────────────────────────────────────────────────────────────────────
-  const orb = el('button', { id: 'jarvis-orb', title: 'Jarvis (Alt+J)', 'aria-label': 'Jarvis' });
+  const orb = el('button', { id: 'jarvis-orb', title: `${NAME} (Alt+J)`, 'aria-label': NAME });
   const log = el('div', { id: 'jarvis-log', 'aria-live': 'polite' });
-  const input = el('textarea', { id: 'jarvis-input', placeholder: 'Parle ou écris à Jarvis…', rows: '1' });
+  const input = el('textarea', { id: 'jarvis-input', placeholder: `Parle ou écris à ${NAME}…`, rows: '1' });
   const mic = el('button', { id: 'jarvis-mic', title: 'Micro' }, '🎙');
   const stopBtn = el('button', { title: 'Stop' }, '■');
   const stateEl = el('span', { class: 'jv-state' }, '');
@@ -34,8 +36,8 @@
   const echoBox = el('input', { type: 'checkbox' });
   echoBox.checked = antiEcho;
   echoBox.addEventListener('change', () => { antiEcho = echoBox.checked; localStorage.setItem('jarvis.antiEcho', antiEcho ? '1' : '0'); });
-  const panel = el('div', { id: 'jarvis-panel', role: 'dialog', 'aria-label': 'Jarvis' },
-    el('header', {}, 'Jarvis', stateEl, el('button', { title: 'Nouvelle conversation', onclick: () => { if (confirm('Nouvelle conversation avec Jarvis ?')) void ipc.invoke('jarvis:reset'); } }, '↺')),
+  const panel = el('div', { id: 'jarvis-panel', role: 'dialog', 'aria-label': NAME },
+    el('header', {}, NAME, stateEl, el('button', { title: 'Nouvelle conversation', onclick: () => { if (confirm(`Nouvelle conversation avec ${NAME} ?`)) void ipc.invoke('jarvis:reset'); } }, '↺')),
     log,
     el('div', { class: 'jv-opts' }, el('label', {}, echoBox, ' anti-écho'), el('label', { title: 'Les actions sur un PC (volume, applications…) visent cette machine' }, 'cet appareil : ', machineSel)),
     el('footer', {}, input, mic, stopBtn));
@@ -47,7 +49,7 @@
   if (mobileHost) {
     panel.classList.add('open');
     panel.insertBefore(el('div', { class: 'jv-orbwrap' }, orb), log);
-    orb.setAttribute('aria-label', 'Parler à Jarvis');
+    orb.setAttribute('aria-label', `Parler à ${NAME}`);
     mobileHost.append(panel);
   } else document.body.append(orb, panel);
 
@@ -202,5 +204,5 @@
       if (s.tts === 'browser' && localStorage.getItem('jarvis.speakAway') !== '0') { try { speakText(said, s.language); } catch { /* autoplay */ } }
     }
     markSeen();
-  }).catch(() => { orb.title = 'Jarvis indisponible sur cet hôte'; orb.style.opacity = '.4'; });
+  }).catch(() => { orb.title = `${NAME} indisponible sur cet hôte`; orb.style.opacity = '.4'; });
 })();

@@ -116,7 +116,7 @@ class FakeTerminal {
 
 // ── the page: mobile.js against a fake host ─────────────────────────────────────────────────────
 type Handler = (...a: any[]) => unknown;
-function page(host: Record<string, Handler>, platform = 'win32') {
+function page(host: Record<string, Handler>, platform = 'win32', assistant?: string) {
   const t = clock();
   const ids = new Map<string, El>();
   const body = new El('body');
@@ -138,7 +138,7 @@ function page(host: Record<string, Handler>, platform = 'win32') {
     on: (ch: string, fn: (...a: any[]) => void) => { if (!listeners.has(ch)) listeners.set(ch, []); listeners.get(ch)!.push(fn); },
   };
   const window: any = {
-    __aiosIpc: ipc, __AIOS_HOST__: { platform },
+    __aiosIpc: ipc, __AIOS_HOST__: { platform, ...(assistant ? { assistant } : {}) },
     glassShell: { shellConfig: async () => ({ claudeCmd: 'claude', primary: 'aios' }) },
     Terminal: FakeTerminal,
     addEventListener: () => { /* */ },
@@ -176,6 +176,11 @@ test('mobile.js loads in the fake page (control: the harness runs the real file)
   assert.equal(p.$('m-title').textContent, 'Jarvis');
   await flush();
   assert.equal(p.$('m-primary-label').textContent, 'Lancer aios', 'from the host config');
+});
+
+test('mobile.js: the assistant tab carries the name the host gives (jarvis.json "name")', () => {
+  const p = page(host(), 'win32', 'Wall-E');
+  assert.equal(p.$('m-title').textContent, 'Wall-E');
 });
 
 // ── launching ───────────────────────────────────────────────────────────────────────────────────

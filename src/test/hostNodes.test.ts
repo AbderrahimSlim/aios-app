@@ -5,9 +5,11 @@ import { EventEmitter } from 'node:events';
 import { checkArgs, NodeBroker } from '../host/nodes';
 
 class FakeWs extends EventEmitter {
+  /** Calls only; the `hello` greeting each node gets after registering is kept apart. */
   sent: any[] = [];
+  hellos: any[] = [];
   closed = false;
-  send(s: string): void { this.sent.push(JSON.parse(s)); }
+  send(s: string): void { const m = JSON.parse(s); (m.t === 'hello' ? this.hellos : this.sent).push(m); }
   close(): void { this.closed = true; this.emit('close'); }
 }
 const caps = [
@@ -29,6 +31,13 @@ test('checkArgs: types, bounds, required, unknown keys', () => {
   assert.match(String(checkArgs(s, { level: 3.5 })), /integer/);
   assert.match(String(checkArgs(s, { cmd: 'rm' })), /unknown/);
   assert.match(String(checkArgs(caps[1].schema, {})), /missing/);
+});
+
+test('hello: a node learns the assistant name right after it registers (Jarvis by default)', () => {
+  const b = new NodeBroker();
+  assert.deepEqual(node(b, 'n1', 'BUREAU').hellos, [{ t: 'hello', assistant: 'Jarvis' }]);
+  b.assistant = 'Wall-E';
+  assert.deepEqual(node(b, 'n2', 'SALON').hellos, [{ t: 'hello', assistant: 'Wall-E' }]);
 });
 
 test('routing: the active machine, else the only node, else ask which', async () => {

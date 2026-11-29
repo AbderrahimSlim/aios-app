@@ -1,7 +1,7 @@
 {
   "name": "AIOS",
   "short_name": "AIOS",
-  "description": "Jarvis, les sessions et la note du jour de l'hôte AIOS.",
+  "description": "{{ASSISTANT}}, les sessions et la note du jour de l'hôte AIOS.",
   "lang": "fr",
   "start_url": "/m",
   "scope": "/",

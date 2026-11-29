@@ -11,15 +11,21 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { AssistantIdentity, DEFAULT_ASSISTANT, identityFrom } from './identity';
 
 export interface JarvisWorkspace { dir: string; mcpConfig: string; stateFile: string; roots: string[]; }
 
-function persona(framework: string, vault: string, inbox: string): string {
-  return `# Jarvis
+function persona(framework: string, vault: string, inbox: string, who: AssistantIdentity): string {
+  const renamed = who.name !== DEFAULT_ASSISTANT
+    ? `\nTu t'appelais Jarvis avant : si l'opérateur t'appelle encore ainsi, c'est toi. « jarvis » reste le nom technique
+de tes fichiers, de \`via: jarvis\` et de jarvis-node ; ne le corrige pas, ne t'en sers pas pour te présenter.
+`
+    : '';
+  return `# ${who.name}
 
-Tu es **Jarvis**, l'assistant vocal personnel de l'opérateur de cet AIOS. On te parle à la voix, depuis
+Tu es **${who.name}**, l'assistant vocal personnel de l'opérateur de cet AIOS. On te parle à la voix, depuis
 n'importe quel appareil ; ta réponse est lue à voix haute.
-
+${renamed}
 ## Comment tu parles
 - **Une à trois phrases courtes**, en français par défaut (réponds dans la langue de l'opérateur).
 - Jamais de markdown, de listes, de tableaux, d'URL ni de code dans ce que tu dis : c'est lu à voix haute.
@@ -44,7 +50,7 @@ tu **lances un agent AIOS** et tu racontes ce qui se passe.
 - N'écris JAMAIS dans \`00 - notes${path.sep}context${path.sep}observed\` : ce dossier a un contrat (copie avant
   modification, plafonds, classes) que seul \`/close-day\` applique. Quand tu apprends un fait durable (une décision,
   une préférence), ajoute une ligne « - [ ] \`session-insights\` · behavioural — <le fait> » sous un titre
-  \`## HH:MM — session « jarvis »\` dans \`00 - notes${path.sep}logs${path.sep}memory-candidates${path.sep}<AAAA-MM-JJ>.md\`.
+  \`## HH:MM — session « ${who.agentName} »\` dans \`00 - notes${path.sep}logs${path.sep}memory-candidates${path.sep}<AAAA-MM-JJ>.md\`.
   Jamais de montant, de donnée bancaire ni de secret, et jamais un état passager (« il reste à faire X »).
 - L'hôte retient aussi seul les faits des sessions inactives depuis 15 minutes, comme candidats dans ce même
   dossier : chaque passage est un commit « memory: … » dans \`${framework}\`. Si l'opérateur dit « oublie ça », annule le dernier :
@@ -84,7 +90,7 @@ Un message qui commence par « [Routine … ] » vient de l'ordonnanceur : fais-
 `;
 }
 
-export function ensureWorkspace(hostHome: string, framework: string, guardScript: string, nodeBin: string, mcpServers: Record<string, unknown> = {}): JarvisWorkspace {
+export function ensureWorkspace(hostHome: string, framework: string, guardScript: string, nodeBin: string, mcpServers: Record<string, unknown> = {}, who: AssistantIdentity = identityFrom({})): JarvisWorkspace {
   const dir = path.join(hostHome, 'jarvis');
   const vault = path.join(framework, 'vault');
   const inbox = path.join(os.homedir(), '.aios', 'spawn-inbox');   // what the command bus watches, whatever AIOS_HOST_HOME is
@@ -94,7 +100,7 @@ export function ensureWorkspace(hostHome: string, framework: string, guardScript
      was last written is kept beside it. */
   const claudeMd = path.join(dir, 'CLAUDE.md');
   const shaFile = path.join(dir, '.persona.sha256');
-  const text = persona(framework, vault, inbox);
+  const text = persona(framework, vault, inbox, who);
   const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
   let current: string | null = null;
   try { current = fs.readFileSync(claudeMd, 'utf8'); } catch { current = null; }

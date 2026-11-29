@@ -89,6 +89,14 @@ outside those roots, force-push, disk/registry tools, download-into-interpreter,
 for 5 minutes after reading outside content (web, mail/chat MCP), shell and PC-node actions are refused.
 It fails closed. About 120 ms per tool call on Windows (Node start-up).
 
+Its name (`src/jarvis/identity.ts`): `{ "name": "Wall-E" }` in `~/.aios/host/jarvis.json`, then a host
+restart. The panel, the phone app and its manifest, the routines' messages, the persona (when not edited
+by hand) and the nodes' dialogs show it; the conductor runs as `CLAUDE_AGENT_NAME=<slug>-voix` (never the
+bare slug, which may be the operator's primary CLI session) and the mobile session is `<slug>-mobile`.
+`"agentName"` overrides the session name. The code, the `jarvis:*` channels, the files under
+`~/.aios/host/`, `via: jarvis` and jarvis-node's package keep their technical name. Without `name`:
+Jarvis, as before.
+
 Voice engines (`~/.aios/host/jarvis.json`, all optional):
 
 ```json

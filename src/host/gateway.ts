@@ -41,7 +41,9 @@ const MIME: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
 };
 
-export interface GatewayOptions { port: number; bind: string; home: string; platform: string; version: string; }
+export interface GatewayOptions { port: number; bind: string; home: string; platform: string; version: string; assistant?: string; }
+
+const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 interface Client { ws: WebSocket; deviceId: string; wc: FakeWebContents; inflight: number; }
 
@@ -181,6 +183,7 @@ export class Gateway {
 
   constructor(private readonly opts: GatewayOptions, private readonly bridge: PtyBridge) {
     /* In the constructor, not a field initializer: those run before `opts` is assigned (ES2022 class fields). */
+    this.nodes.assistant = this.assistant;
     this.internalToken = (() => {
       const f = path.join(opts.home, 'internal.token');
       try { return fs.readFileSync(f, 'utf8').trim(); } catch { /* create */ }
@@ -445,7 +448,12 @@ export class Gateway {
     /* The phone app's manifest and icons, BEFORE the device check: iOS fetches them when the page is
        added to the home screen, and they say nothing about the host. */
     if (url.pathname === '/manifest.webmanifest') {
-      return this.serveFile(path.join(APP_ROOT, 'renderer', 'web', 'manifest.webmanifest'), res, headers);
+      let body: string;
+      try { body = fs.readFileSync(path.join(APP_ROOT, 'renderer', 'web', 'manifest.webmanifest'), 'utf8'); }
+      catch { res.writeHead(404, headers); res.end(); return; }
+      res.writeHead(200, { ...headers, 'Content-Type': MIME['.webmanifest'] });
+      res.end(body.replaceAll('{{ASSISTANT}}', JSON.stringify(this.assistant).slice(1, -1)));
+      return;
     }
     if (url.pathname === '/favicon.ico') {
       return this.serveFile(path.join(APP_ROOT, 'renderer', 'web', 'icons', 'icon-192.png'), res, headers);
@@ -628,8 +636,12 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
   private mobileHtml(host: string | undefined): string {
     const h = safeHost(host);
     const ws = h ? ` wss://${h} ws://${h}` : '';
-    return fs.readFileSync(path.join(APP_ROOT, 'renderer', 'web', 'mobile.html'), 'utf8').replaceAll('{{CONNECT}}', `'self'${ws}`);
+    return fs.readFileSync(path.join(APP_ROOT, 'renderer', 'web', 'mobile.html'), 'utf8').replaceAll('{{CONNECT}}', `'self'${ws}`)
+      .replaceAll('{{ASSISTANT}}', escHtml(this.assistant));
   }
+
+  /** The voice assistant's display name (jarvis/identity.ts). */
+  private get assistant(): string { return this.opts.assistant || 'Jarvis'; }
 
   private text(res: http.ServerResponse, type: string, body: string): void {
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -648,7 +660,7 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
 
   /** Facts the page needs synchronously at load (app.js reads glassShell.platform on its first line). */
   private bootScript(): string {
-    return `window.__AIOS_HOST__ = ${JSON.stringify({ platform: this.opts.platform, version: this.opts.version, protocol: PROTOCOL_VERSION })};\n`;
+    return `window.__AIOS_HOST__ = ${JSON.stringify({ platform: this.opts.platform, version: this.opts.version, protocol: PROTOCOL_VERSION, assistant: this.assistant }).replace(/</g, '\\u003c')};\n`;
   }
 
   /** The desktop preload, compiled and unmodified, run against the socket-backed `electron` that web-shell's loader provides. */

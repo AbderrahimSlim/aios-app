@@ -12,6 +12,7 @@ import { Conductor, ConductorEvent } from './conductor';
 import { Speaker } from './speech';
 import { DEFAULT_VOICE, GradiumStt, GradiumTts, VoiceConfig } from './voice';
 import { ensureWorkspace } from './workspace';
+import { AssistantIdentity, assistantIdentity } from './identity';
 import { readActivity } from '../host/scheduler';
 
 const STOP_WORDS = /^\s*(stop|stoppe|arr[êe]te(-toi)?|annule|tais[- ]toi|silence|chut|cancel|shut up)\b[\s.!]*$/i;
@@ -37,11 +38,12 @@ export function loadVoiceConfig(hostHome: string): VoiceConfig {
 
 export interface JarvisApi { ask(text: string): void; activeMachine(): string | null; nodesChanged(): void; }
 
-export function startJarvis(opts: { hostHome: string; framework: string; broadcast: (ch: string, a: unknown[]) => void; mcpServers?: Record<string, unknown>; listNodes?: () => unknown[] }): JarvisApi {
+export function startJarvis(opts: { hostHome: string; framework: string; broadcast: (ch: string, a: unknown[]) => void; mcpServers?: Record<string, unknown>; listNodes?: () => unknown[]; identity?: AssistantIdentity }): JarvisApi {
   const guardScript = path.join(__dirname, 'guard.js');
-  const ws = ensureWorkspace(opts.hostHome, opts.framework, guardScript, process.execPath, opts.mcpServers || {});
+  const who = opts.identity || assistantIdentity(opts.hostHome);
+  const ws = ensureWorkspace(opts.hostHome, opts.framework, guardScript, process.execPath, opts.mcpServers || {}, who);
   const voice = loadVoiceConfig(opts.hostHome);
-  const conductor = new Conductor({ workspace: ws.dir, addDirs: [opts.framework, ws.roots[2]], stateFile: ws.stateFile, mcpConfig: ws.mcpConfig });
+  const conductor = new Conductor({ workspace: ws.dir, addDirs: [opts.framework, ws.roots[2]], stateFile: ws.stateFile, mcpConfig: ws.mcpConfig, agentName: who.agentName });
   const history: Entry[] = [];
   let active: FakeWebContents | null = null;
   let speaker = new Speaker();
@@ -103,7 +105,7 @@ export function startJarvis(opts: { hostHome: string; framework: string; broadca
 
   /* "While you were away": what happened since this device last looked (routines, memory, bus). */
   ipcMain.handle('jarvis:state', (_e: unknown, since?: number) => ({
-    stt: voice.stt, tts: voice.tts, language: voice.language, busy: conductor.isBusy, history: history.slice(-60),
+    name: who.name, stt: voice.stt, tts: voice.tts, language: voice.language, busy: conductor.isBusy, history: history.slice(-60),
     away: typeof since === 'number' && since > 0 ? readActivity(opts.hostHome, since).slice(-30) : [],
   }));
   ipcMain.handle('jarvis:say', (e: { sender: FakeWebContents }, text: string) => { utter(e.sender, String(text || '').slice(0, 8000)); return true; });
@@ -138,6 +140,6 @@ export function startJarvis(opts: { hostHome: string; framework: string; broadca
     activeMachine() { return active ? machineOf.get(active) || null : null; },
     nodesChanged() { toAll({ type: 'nodes' }); },
   };
-  console.log(`[jarvis] ready — stt ${voice.stt}, tts ${voice.tts}, workspace ${ws.dir}`);
+  console.log(`[jarvis] ready as « ${who.name} » (session ${who.agentName}) — stt ${voice.stt}, tts ${voice.tts}, workspace ${ws.dir}`);
   return api;
 }

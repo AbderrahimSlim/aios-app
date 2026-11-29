@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- HOST MODE — the phone app, served at /m (src/host/gateway.ts). Installed from Safari with
      "Add to Home Screen"; the same socket and glassShell as the desktop page (boot, preload,
-     web-shell), then the Jarvis panel and four tabs. The CSP's connect-src is filled by the gateway. -->
+     web-shell), then the voice assistant's panel (its name is filled in by the gateway) and four tabs. The CSP's connect-src is filled by the gateway. -->
 <html lang="fr">
 <head>
 <meta charset="UTF-8" />
@@ -23,7 +23,7 @@
 <body class="aios-mobile">
 <header class="m-head">
   <div class="m-titles">
-    <h1 id="m-title">Jarvis</h1>
+    <h1 id="m-title">{{ASSISTANT}}</h1>
     <p id="m-sub"></p>
   </div>
   <a class="m-cockpit" href="/renderer/index.html">Cockpit
@@ -32,7 +32,7 @@
 </header>
 
 <main class="m-main">
-  <section id="m-jarvis" class="m-tab" data-tab="jarvis" aria-label="Jarvis"></section>
+  <section id="m-jarvis" class="m-tab" data-tab="jarvis" aria-label="{{ASSISTANT}}"></section>
 
   <section id="m-actions" class="m-tab m-scroll" data-tab="actions" aria-label="Actions" hidden>
     <div class="m-primary">
@@ -96,7 +96,7 @@
 
   <section id="m-today" class="m-tab m-scroll" data-tab="today" aria-label="Aujourd'hui" hidden>
     <div id="m-today-note" class="m-note"></div>
-    <p class="m-hint">Note du jour en lecture seule. Pour cocher, demande à Jarvis.</p>
+    <p class="m-hint">Note du jour en lecture seule. Pour cocher, demande à {{ASSISTANT}}.</p>
   </section>
 
   <section id="m-sessions" class="m-tab m-scroll" data-tab="sessions" aria-label="Sessions" hidden>
@@ -108,7 +108,7 @@
 <nav class="m-tabs" aria-label="Navigation principale">
   <button type="button" data-go="jarvis" aria-current="page">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>
-    Jarvis
+    {{ASSISTANT}}
   </button>
   <button type="button" data-go="actions">
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
