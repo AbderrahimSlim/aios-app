@@ -38,10 +38,10 @@ export function loadVoiceConfig(hostHome: string): VoiceConfig {
 
 export interface JarvisApi { ask(text: string): void; activeMachine(): string | null; nodesChanged(): void; }
 
-export function startJarvis(opts: { hostHome: string; framework: string; broadcast: (ch: string, a: unknown[]) => void; mcpServers?: Record<string, unknown>; listNodes?: () => unknown[]; identity?: AssistantIdentity }): JarvisApi {
+export function startJarvis(opts: { hostHome: string; framework: string; broadcast: (ch: string, a: unknown[]) => void; mcpServers?: Record<string, unknown>; listNodes?: () => unknown[]; identity?: AssistantIdentity; google?: string[] }): JarvisApi {
   const guardScript = path.join(__dirname, 'guard.js');
   const who = opts.identity || assistantIdentity(opts.hostHome);
-  const ws = ensureWorkspace(opts.hostHome, opts.framework, guardScript, process.execPath, opts.mcpServers || {}, who);
+  const ws = ensureWorkspace(opts.hostHome, opts.framework, guardScript, process.execPath, opts.mcpServers || {}, who, opts.google || []);
   const voice = loadVoiceConfig(opts.hostHome);
   const conductor = new Conductor({ workspace: ws.dir, addDirs: [opts.framework, ws.roots[2]], stateFile: ws.stateFile, mcpConfig: ws.mcpConfig, agentName: who.agentName });
   const history: Entry[] = [];

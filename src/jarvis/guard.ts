@@ -22,8 +22,12 @@ const TAINT_MS = 5 * 60 * 1000;
    (bank merchant labels) included. */
 const EXTERNAL = /^(WebFetch|WebSearch)$|^mcp__(google-workspace|slack|atlassian|forum|notebooklm|claude_ai_Gmail|claude_ai_|aios-nodes|mylittlecrm)/;
 const NODE_ACTION = /^mcp__aios-nodes__/;
+/* What leaves under the operator's name or opens their data to others: sending, replying, forwarding,
+   invitations, sharing, publishing, mail filters (a forward rule exfiltrates every future mail), auto-replies,
+   comments (they notify people). Never Jarvis's to do: it drafts, the operator sends (INTENT.md). */
+export const OUTWARD = /^mcp__(google-workspace__(send_gmail_message|manage_event|manage_calendar|manage_focus_time|manage_out_of_office|manage_gmail_filter|manage_drive_access|set_drive_file_permissions|set_publish_settings|update_drive_file|manage_document_comment|manage_spreadsheet_comment|manage_presentation_comment)|claude_ai_Gmail__(send_message|reply|forward)|claude_ai_Google_Calendar__(create_event|update_event|delete_event|respond_to_event))$/;
 const SHELL = /^(Bash|PowerShell)$/;
-const SECRET = /(^|[\\/])(\.env(\..*)?|\.credentials\.json|credentials\.json|id_(rsa|ed25519)(\.pub)?|supervisor\.token|devices\.json|pairing-codes\.json|\.netrc|\.npmrc|\.git-credentials)$/i;
+const SECRET = /(^|[\\/])(\.google_workspace_mcp([\\/].*)?|client_secret[^\\/]*\.json|\.env(\..*)?|\.credentials\.json|credentials\.json|id_(rsa|ed25519)(\.pub)?|supervisor\.token|devices\.json|pairing-codes\.json|\.netrc|\.npmrc|\.git-credentials)$/i;
 
 interface Guard {
   roots: string[]; stateFile: string;
@@ -142,6 +146,7 @@ export function verdict(input: { tool_name?: string; tool_input?: Record<string,
   const ti = input.tool_input || {};
   let tainted = false;
   try { tainted = now - Number(JSON.parse(fs.readFileSync(g.stateFile, 'utf8')).externalAt || 0) < TAINT_MS; } catch { tainted = false; }
+  if (OUTWARD.test(tool)) return 'sending, inviting or sharing is the operator\'s to do: prepare a draft instead';
   if (tainted && (SHELL.test(tool) || NODE_ACTION.test(tool))) return 'outside content was read less than 5 minutes ago: shell and PC actions are paused (anti prompt-injection)';
   if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
     const p = String(ti.file_path || ti.notebook_path || '');
@@ -157,6 +162,7 @@ export function verdict(input: { tool_name?: string; tool_input?: Record<string,
     }
   }
   if (tool === 'Read' && SECRET.test(String(ti.file_path || ''))) return 'reading a secret file';
+  if ((tool === 'Grep' || tool === 'Glob') && SECRET.test(String(ti.path || '').replace(/[\\/]+$/, ''))) return 'reading a secret file';
   if (SHELL.test(tool)) return shellVerdict(String(ti.command || ''), g.roots);
   return null;
 }

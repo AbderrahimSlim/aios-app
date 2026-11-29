@@ -84,8 +84,10 @@ async function start(): Promise<void> {
       const roots = (await ipcMain.handlers.get('fs:roots')?.({ sender: null })) as { framework?: string | null } | undefined;
       if (roots?.framework) {
         const { startJarvis } = await import('../jarvis/host');
+        /* Gmail, Drive, agenda: the accounts listed in jarvis.json "google", through the operator's own server. */
+        const google = (await import('../jarvis/google')).googleForJarvis(HOST_HOME, roots.framework);
         jarvis = startJarvis({
-          hostHome: HOST_HOME, framework: roots.framework, broadcast: emitAll, identity: who,
+          hostHome: HOST_HOME, framework: roots.framework, broadcast: emitAll, identity: who, google: google.accounts,
           listNodes: () => gw.nodes.list().map((n) => ({ id: n.id, machine: n.machine, capabilities: n.capabilities.length })),
           mcpServers: {
             'aios-nodes': {
@@ -99,6 +101,7 @@ async function start(): Promise<void> {
               try { url = String(JSON.parse(fs.readFileSync(path.join(HOST_HOME, 'jarvis.json'), 'utf8').replace(/^﻿/, '')).mylittlecrm || ''); } catch { url = ''; }
               return url ? { mylittlecrm: { command: process.execPath, args: [path.join(__dirname, '..', 'jarvis', 'mlcMcp.js')], env: { MLC_URL: url } } } : {};
             })(),
+            ...google.servers,
           },
         });
         const j = jarvis;

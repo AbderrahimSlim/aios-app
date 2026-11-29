@@ -100,6 +100,15 @@ Jarvis, as before.
 is replaced in the text sent to the TTS only, the transcript keeps the real name. Re-read when the file
 changes: trying a spelling needs no restart.
 
+Mail, Drive, agenda (`src/jarvis/google.ts`): `"google": ["perso@gmail.com", "asso@gmail.com"]` in `jarvis.json`,
+then a host restart. The conductor gets the operator's own `google-workspace` MCP server, the definition
+Claude Code already has (`~/.claude.json`, user scope, else the framework's project scope): one OAuth grant,
+nothing copied but a command and paths. It reads, searches, labels and drafts; sending, replying, invitations,
+sharing, publishing, mail filters and auto-replies are refused twice (guard `OUTWARD`, settings deny). Reading a
+mail opens the 5-minute window; `~/.google_workspace_mcp/` (tokens, client secret) is unreadable. Removing the
+list removes the server and the persona section. The claude.ai Gmail connector is not reachable under
+`--strict-mcp-config`.
+
 Voice engines (`~/.aios/host/jarvis.json`, all optional):
 
 ```json
