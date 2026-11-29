@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cronMatches, nextRun, parseCron } from '../host/cron';
 import { parseRoutine } from '../host/scheduler';
-import { exchanges, parseFacts } from '../host/distiller';
+import { candidateBlock, exchanges, isDuplicate, isRitual, parseFacts, sensitive } from '../host/distiller';
 
 test('cron: fields, lists, ranges, steps, both day fields', () => {
   const c = parseCron('0 8 * * 1-5');
@@ -41,8 +41,40 @@ test('distiller: only the conversation text, and a strict answer format', () => 
   assert.match(t, /OPÉRATEUR : Je préfère/);
   assert.match(t, /CLAUDE : Noté\./);
   assert.doesNotMatch(t, /secret file body|sub-agent/);
-  assert.deepEqual(parseFacts('Voici : {"facts":[{"file":"preferences","text":"Préfère des réponses courtes et directes."},{"file":"bogus","text":"Travaille sur un AIOS web hébergé."}]}'),
-    [{ file: 'preferences', text: 'Préfère des réponses courtes et directes.' }, { file: 'session-insights', text: 'Travaille sur un AIOS web hébergé.' }]);
+  assert.deepEqual(parseFacts('Voici : {"facts":[{"file":"preferences","class":"behavioural","text":"Préfère des réponses courtes et directes."},{"file":"bogus","class":"nope","text":"Travaille sur un AIOS web hébergé."}]}'),
+    [{ file: 'preferences', cls: 'behavioural', text: 'Préfère des réponses courtes et directes.' }, { file: 'session-insights', cls: 'behavioural', text: 'Travaille sur un AIOS web hébergé.' }]);
   assert.deepEqual(parseFacts('rien'), []);
   assert.deepEqual(parseFacts('{"facts":[{"file":"preferences","text":"court"}]}'), [], 'too short to be a fact');
+});
+
+test('distiller: amounts, bank data and secrets never become candidates', () => {
+  /* The lines that reached business.md before 2026-11-29, reduced to their shape. */
+  for (const bad of [
+    'Les soldes déclarés sont de 1 957,81 € sur le compte courant.',
+    'Un dividende de 67 054 € a été versé en 2026.',
+    'Le budget est de 3k€ par mois.',
+    'Il reste 400 EUR à payer.',
+    'Trois factures restent à encaisser : FC1028 et FC1029.',
+    'Le montant HT de la mission augmente.',
+    'Le compte FR76 3000 6000 0112 3456 7890 189 reçoit les paiements.',
+    'La clé est sk-ant-api03-abcdefghijkl.',
+    'mot de passe: hunter2',
+  ]) assert.equal(sensitive(bad), true, bad);
+  for (const ok of [
+    "L'opérateur préfère une maquette avant de coder une interface.",
+    'Le sprint 8.1 se termine le 01/12 et dure deux semaines.',
+    'Il pilote ses sessions depuis son iPhone.',
+  ]) assert.equal(sensitive(ok), false, ok);
+});
+
+test('distiller: ritual sessions are skipped, duplicates are caught', () => {
+  assert.equal(isRitual('today', ''), true);
+  assert.equal(isRitual('Close-Day', ''), true);
+  assert.equal(isRitual(null, '{"message":{"content":"<command-name>/aios:close-session</command-name>"}}'), true);
+  assert.equal(isRitual('Wall-E', '{"message":{"content":"bonjour"}}'), false);
+  const known = ["- 2026-11-24 — Pour tout nouvel écran ou interface, l'opérateur apprécie qu'on lui propose d'abord une maquette Claude Design avant de coder. _(session Version mobile)_"];
+  assert.equal(isDuplicate("L'opérateur apprécie qu'on lui propose une maquette Claude Design avant de coder un nouvel écran.", known), true);
+  assert.equal(isDuplicate("L'opérateur pilote ses sessions depuis son iPhone.", known), false);
+  assert.equal(candidateBlock('14:05', 'Wall-E', [{ file: 'preferences', cls: 'behavioural', text: 'Préfère X.' }]),
+    '## 14:05 — session « Wall-E »\n- [ ] `preferences` · behavioural — Préfère X.\n\n');
 });

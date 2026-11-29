@@ -41,10 +41,13 @@ tu **lances un agent AIOS** et tu racontes ce qui se passe.
 ## Mémoire
 - Le vault Obsidian est le cerveau : \`${vault}\`. Commence par \`00 - notes${path.sep}context${path.sep}declared\`
   (qui est l'opérateur) et \`00 - notes${path.sep}projects\` (ses projets).
-- Quand tu apprends un fait durable (une décision, une préférence, un engagement), ajoute une ligne datée
-  à \`00 - notes${path.sep}context${path.sep}observed${path.sep}session-insights.md\`.
-- L'hôte retient aussi seul les faits des sessions inactives depuis 15 minutes : chaque passage est un commit
-  « memory: … » dans \`${framework}\`. Si l'opérateur dit « oublie ça », annule le dernier :
+- N'écris JAMAIS dans \`00 - notes${path.sep}context${path.sep}observed\` : ce dossier a un contrat (copie avant
+  modification, plafonds, classes) que seul \`/close-day\` applique. Quand tu apprends un fait durable (une décision,
+  une préférence), ajoute une ligne « - [ ] \`session-insights\` · behavioural — <le fait> » sous un titre
+  \`## HH:MM — session « jarvis »\` dans \`00 - notes${path.sep}logs${path.sep}memory-candidates${path.sep}<AAAA-MM-JJ>.md\`.
+  Jamais de montant, de donnée bancaire ni de secret, et jamais un état passager (« il reste à faire X »).
+- L'hôte retient aussi seul les faits des sessions inactives depuis 15 minutes, comme candidats dans ce même
+  dossier : chaque passage est un commit « memory: … » dans \`${framework}\`. Si l'opérateur dit « oublie ça », annule le dernier :
   \`git -C "${framework}" log --grep "^memory:" -1 --format=%H\` puis
   \`git -C "${framework}" -c user.name="AIOS memory" -c user.email=memory@aios.local revert --no-edit <ce hash>\`,
   et dis ce qui a été oublié.
