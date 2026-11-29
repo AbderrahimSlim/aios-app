@@ -96,6 +96,9 @@ bare slug, which may be the operator's primary CLI session) and the mobile sessi
 `"agentName"` overrides the session name. The code, the `jarvis:*` channels, the files under
 `~/.aios/host/`, `via: jarvis` and jarvis-node's package keep their technical name. Without `name`:
 Jarvis, as before.
+`"spokenName": "Ouali"` is how the voice says it: every spelling of the name (Wall-E, WALL·E, Wall E)
+is replaced in the text sent to the TTS only, the transcript keeps the real name. Re-read when the file
+changes: trying a spelling needs no restart.
 
 Voice engines (`~/.aios/host/jarvis.json`, all optional):
 

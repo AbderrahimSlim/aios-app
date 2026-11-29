@@ -12,7 +12,7 @@ import { Conductor, ConductorEvent } from './conductor';
 import { Speaker } from './speech';
 import { DEFAULT_VOICE, GradiumStt, GradiumTts, VoiceConfig } from './voice';
 import { ensureWorkspace } from './workspace';
-import { AssistantIdentity, assistantIdentity } from './identity';
+import { AssistantIdentity, assistantIdentity, pronounce, spokenName } from './identity';
 import { readActivity } from '../host/scheduler';
 
 const STOP_WORDS = /^\s*(stop|stoppe|arr[êe]te(-toi)?|annule|tais[- ]toi|silence|chut|cancel|shut up)\b[\s.!]*$/i;
@@ -58,7 +58,9 @@ export function startJarvis(opts: { hostHome: string; framework: string; broadca
   const toActive = (ch: string, payload: unknown) => { if (active && !active.isDestroyed()) active.send(ch, payload); };
 
   const speak = (chunks: string[]) => {
-    for (const c of chunks) {
+    const spoken = spokenName(opts.hostHome);      // "spokenName" in jarvis.json: how the voice says the name
+    for (const raw of chunks) {
+      const c = pronounce(raw, who.name, spoken);
       if (voice.tts === 'gradium') {
         if (!tts) {
           const t = new GradiumTts(voice);
