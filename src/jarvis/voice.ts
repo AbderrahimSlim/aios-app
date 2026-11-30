@@ -21,6 +21,18 @@ export interface VoiceConfig {
   endOfTurn: number;           // 0..1
   sttUrl: string;
   ttsUrl: string;
+  /** Words the recogniser should favour (names, English terms), from jarvis.json "keywords". */
+  keywords?: string[];
+  /** Gradium boost for them, -6..6; 3 recommended, past 4-5 the decoder can loop. */
+  keywordBoost?: number;
+}
+
+/** Gradium matches keywords token by token: multi-word entries are split, duplicates and blanks dropped (cap 500). */
+export function sttKeywords(cfg: VoiceConfig): { words: string[]; boost: number } | null {
+  const words = [...new Set((cfg.keywords || []).flatMap((k) => String(k).split(/\s+/)).filter(Boolean))].slice(0, 500);
+  if (!words.length) return null;
+  const b = Number(cfg.keywordBoost);
+  return { words, boost: Number.isFinite(b) ? Math.max(-6, Math.min(5, b)) : 3 };
 }
 
 export const DEFAULT_VOICE: VoiceConfig = {
@@ -53,7 +65,8 @@ export class GradiumStt extends EventEmitter {
   private open(): WebSocket {
     const ws = new WebSocket(this.cfg.sttUrl, { headers: { 'x-api-key': String(this.cfg.apiKey || '') } });
     this.openedAt = Date.now();
-    ws.on('open', () => ws.send(JSON.stringify({ type: 'setup', model_name: 'default', input_format: 'pcm', json_config: { language: this.cfg.language, delay_in_frames: 8 } })));
+    const kw = sttKeywords(this.cfg);
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'setup', model_name: 'default', input_format: 'pcm', json_config: { language: this.cfg.language, delay_in_frames: 8, ...(kw ? { keywords: kw } : {}) } })));
     ws.on('message', (raw) => {
       let m: Record<string, any>;
       try { m = JSON.parse(String(raw)); } catch { return; }
