@@ -28,9 +28,15 @@ export const DEFAULT_VOICE: VoiceConfig = {
   sttUrl: 'wss://api.gradium.ai/api/speech/asr', ttsUrl: 'wss://api.gradium.ai/api/speech/tts',
 };
 
+/* Gradium caps one STT session at 300 s (error 1008, then close). The host changes session itself after
+   this long, at the end of an utterance, so the cap is only met after minutes of silence with the mic on. */
+const ROTATE_MS = 240_000;
+const DURATION_CAP = /maximum duration/i;
+
 /** Streaming recognition of one microphone session. Events: 'speech' (the operator started talking), 'partial' (text so far), 'final' (an utterance), 'error'. */
 export class GradiumStt extends EventEmitter {
   private ws: WebSocket;
+  private openedAt = 0;
   private ready = false;
   private pending: string[] = [];
   private utterance = '';
@@ -46,6 +52,7 @@ export class GradiumStt extends EventEmitter {
 
   private open(): WebSocket {
     const ws = new WebSocket(this.cfg.sttUrl, { headers: { 'x-api-key': String(this.cfg.apiKey || '') } });
+    this.openedAt = Date.now();
     ws.on('open', () => ws.send(JSON.stringify({ type: 'setup', model_name: 'default', input_format: 'pcm', json_config: { language: this.cfg.language, delay_in_frames: 8 } })));
     ws.on('message', (raw) => {
       let m: Record<string, any>;
@@ -72,18 +79,37 @@ export class GradiumStt extends EventEmitter {
           const text = this.utterance.trim();
           this.utterance = ''; this.flushing = false; this.above = 0;
           if (text) this.emit('final', text);
+          if (Date.now() - this.openedAt > ROTATE_MS) this.rotate();
           return;
         }
-        case 'error': this.emit('error', `${m.code || ''} ${m.message || 'STT error'}`.trim()); return;
+        case 'error': {
+          const msg = `${m.code || ''} ${m.message || 'STT error'}`.trim();
+          /* The duration cap is not a failure: the session is reopened below, the operator need not see it. */
+          if (DURATION_CAP.test(msg)) { console.log(`[jarvis] stt: ${msg}, reopening`); return; }
+          this.emit('error', msg);
+          return;
+        }
       }
     });
     ws.on('close', () => {
       this.ready = false;
+      /* A flush asked of the closed session will never be answered: without this reset no utterance
+         would be final again until the mic is restarted. The text heard so far is kept. */
+      this.flushing = false; this.above = 0;
       /* Sessions are capped in length: reopen transparently while the mic is still on. */
       if (!this.closed) setTimeout(() => { if (!this.closed) this.ws = this.open(); }, 300);
     });
     ws.on('error', (e) => this.emit('error', String(e.message || e)));
     return ws;
+  }
+
+  /** Ends this session cleanly; the close handler opens the next one. Audio meanwhile waits in `pending`. */
+  private rotate(): void {
+    if (this.closed) return;
+    const old = this.ws;
+    this.ready = false;
+    try { if (old.readyState === WebSocket.OPEN) old.send(JSON.stringify({ type: 'end_of_stream' })); } catch { /* closing */ }
+    setTimeout(() => { try { old.close(); } catch { /* closed */ } }, 200);
   }
 
   /** 24 kHz s16le mono PCM, base64 (80 ms chunks recommended). */
