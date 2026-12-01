@@ -26,10 +26,13 @@
     "whatsnew:shot": "npm run compile && node scripts/whatsnew-shot.mjs",
     "chat:shot": "npm run compile && node scripts/chat-shot.mjs",
     "chat:bench": "npm run compile && node scripts/chat-bench.mjs",
-    "host": "npm run compile && node out/host/main.js"
+    "host": "npm run compile && node out/host/main.js",
+    "verifie:controles": "node scripts/verifie-controles.mjs",
+    "e2e": "npm run compile && playwright test -c e2e/playwright.config.js"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.4",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^25.9.3",
     "@types/ws": "^8.18.2",
     "electron": "^42.4.0",

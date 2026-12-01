@@ -13,3 +13,10 @@ dist/
 # allowlist of profile names is a list someone has to remember to extend at the exact
 # moment they are thinking about something else.
 .dev-*/
+
+# /verifie : tampon, état et artefacts des E2E, consignes locales
+.claude/verifie.json
+.e2e/
+test-results/
+playwright-report/
+CLAUDE.local.md
