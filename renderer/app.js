@@ -8156,6 +8156,7 @@ window.glassShell.onIntent(async (m) => {
     case 'spawnWorker': void spawnWorkerFlow(); return;
     case 'launchPrimary': { const c = await window.glassShell.shellConfig(); launchPrimary(c.primary || 'aios'); return; }
     case 'shortcuts': openShortcutsTab(); return;
+    case 'skills': openSkillsTab(); return;
     /* On demand as well as automatically. An announcement you can only ever see once, at a moment
        you did not choose, is one an operator will close by reflex and never find again. */
     case 'whatsnew': openWhatsNewTab(); return;
@@ -8858,6 +8859,46 @@ function openHomeTab() {
     // (no "all shortcuts" link — Home renders the complete set; the same sheet is
     //  still reachable from Help → Keyboard shortcuts and ⌘/)
   });
+}
+
+/* ── Skills: what the framework can do, grouped the way the operator thinks about it ──────────
+   The grouping is the operator's own file (skills/custom/_themes.<locale>.json, read by main's skillThemes);
+   a skill it does not list still shows, under "Other skills", so a new skill is never invisible here.
+   A card opens the skill's SKILL.md. "inactive" = Claude Code will not load it (no link in ~/.claude/skills). */
+function openSkillsTab(opts) {
+  openToolTab('::skills', t('skills.title'), async (body) => {
+    const wrap = el('div', 'tool skills');
+    body.appendChild(wrap);
+    const data = await window.glassShell.aiosSkillThemes().catch(() => ({ themes: [], total: 0 }));
+    wrap.appendChild(el('div', 'tbig', t('skills.title')));
+    wrap.appendChild(el('div', 'tsub', data.total ? t('skills.subtitle', { count: data.total }) : t('skills.empty')));
+    for (const th of data.themes) {
+      const sec = el('section', 'sk-theme');
+      sec.appendChild(el('h2', 'sk-title', th.id === 'other' ? t('skills.other') : th.title));
+      if (th.intro) sec.appendChild(el('div', 'sk-intro', th.intro));
+      for (const g of th.groups) {
+        if (g.title) sec.appendChild(el('h3', 'sk-group', g.title));
+        const grid = el('div', 'sk-grid');
+        for (const s of g.skills) {
+          const c = el('button', 'hcard sk-card');
+          c.type = 'button';
+          c.title = s.path;
+          const head = el('div', 'sk-name', '/' + s.name);
+          if (!s.active) {
+            const off = el('span', 'sk-off', t('skills.inactive'));
+            off.title = t('skills.inactiveHint');
+            head.appendChild(off);
+          }
+          c.append(head, el('div', 'hhint sk-when', s.when));
+          if (s.also) c.appendChild(el('div', 'sk-also', s.also));
+          c.addEventListener('click', () => void openViewer(s.path));
+          grid.appendChild(c);
+        }
+        sec.appendChild(grid);
+      }
+      wrap.appendChild(sec);
+    }
+  }, opts);
 }
 
 /* ═══ CHAT SKIN (a view over a terminal pane, never a pane of its own) ═══════
@@ -13253,6 +13294,7 @@ const TOOL_TAB_ICONS = {
      context. `megaphone` is the semantically tighter answer if that overlap ever bites. */
   '::whatsnew': 'star',
   '::shortcuts': IS_MAC ? 'cmdKey' : 'keyboard',     // exactly what the title-bar button shows
+  '::skills': 'skill',
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
@@ -16143,6 +16185,7 @@ function relocalize(loc) {
     else if (pane.path === '::plugins') openPluginsTab();
     else if (pane.path === '::designer') openDesignerTab();
     else if (pane.path === '::home') openHomeTab();
+    else if (pane.path === '::skills') openSkillsTab();
     if (!wasActive) { /* leave focus where it was */ }
   }
 }
@@ -16155,6 +16198,8 @@ void initLocale().then(async () => {
   applyStaticI18n();       // re-resolve static HTML now that the real locale is loaded
   mountExplorerRefresh();  // …and re-assert the button, which an innerHTML wipe would have taken
   openHomeTab();
+  openSkillsTab();   // the tab right after Home…
+  openHomeTab();     // …while Home stays the one in front
   pulse.send({ type: 'ready' });
   void refreshHealth();    // the Health card runs its first doctor pass at boot…
   setInterval(() => void refreshHealth(), 5 * 60 * 1000); // …then re-checks quietly

@@ -258,6 +258,7 @@ export function installMenu(getWin: () => BrowserWindow | undefined): void {
         { label: t('menu.manual'), click: () => intent('manual') },
         { label: t('menu.readme'), click: () => intent('readme') },
         { label: t('menu.cheatsheet'), click: () => intent('cheatsheet') },
+        { label: t('menu.skills'), click: () => intent('skills') },   // the Skills tab opens at launch; this is the way back to it
         { label: t('menu.shortcuts'), accelerator: 'CmdOrCtrl+/', click: () => intent('shortcuts') },
         { type: 'separator' },
         /* ITS OWN GROUP, because it is the only item here about THIS BUILD rather than about AIOS

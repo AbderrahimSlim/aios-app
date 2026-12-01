@@ -1989,6 +1989,7 @@ ipcMain.handle('aios:lists', () => ({
   running: aios.listOperatorSessions(),
   suggestions: aios.listAgentSuggestions(),
 }));
+ipcMain.handle('aios:skillThemes', () => aios.skillThemes());
 ipcMain.handle('fs:index', () => aios.fileIndex());
 /* Claude's language is the operator's own choice in Settings, apart from the App's (core/claudeLanguage.ts). */
 ipcMain.handle('claude:language', () => aios.getClaudeLanguage());

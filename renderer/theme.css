@@ -740,6 +740,19 @@ body.tabs-shrink .tab .tx { margin-left: auto; }   /* the × at the tab's right 
 .htitle { font-size: 15px; font-weight: 650; }
 .hhint { color: var(--subtle); font-size: 12px; margin-top: 4px; }
 
+/* ── Skills (Home's card grammar, denser: a catalogue, not four big moves) ── */
+.tool.skills { max-width: 980px; padding-top: 48px; padding-bottom: 48px; }
+.sk-theme { margin-top: 34px; }
+.sk-title { font-size: 18px; font-weight: 700; letter-spacing: -.01em; margin: 0; padding-left: 10px; border-left: 3px solid var(--accent); }
+.sk-intro { color: var(--subtle); font-size: 12.5px; margin-top: 6px; padding-left: 13px; }
+.sk-group { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--subtle); margin: 20px 0 0; }
+.sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
+.sk-card { padding: 14px 16px; border-radius: 12px; }
+.sk-name { font-family: var(--mono); font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-when { line-height: 1.5; }
+.sk-also { margin-top: 8px; font-size: 11px; color: var(--accent-ink); }
+.sk-off { font-family: var(--font); font-size: 10.5px; font-weight: 600; color: var(--subtle); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; }
+
 
 /* ── What's new — Home's card grammar, one column ──────────────────────────────
    Deliberately MIRRORS .hcard's tokens (surface, line, radius, the edge+depth shadow pair)

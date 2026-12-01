@@ -484,6 +484,58 @@ function discoverSkillsUncached(): Skill[] {
 }
 export const discoverSkills = ttlMemo(discoverSkillsUncached, 5000);
 
+export interface SkillThemeItem { name: string; when: string; also: string; path: string; active: boolean; }
+export interface SkillTheme { id: string; title: string; intro: string; groups: { title: string; skills: SkillThemeItem[] }[]; }
+
+/**
+ * The Skills tab: every skill under `skills/`, grouped the way the operator chose in `skills/custom/_themes.<locale>.json`
+ * (`{ themes: [{ id, title, intro, groups: [{ title, skills: [{ name, when, also? }] }] }] }`, order = display order).
+ * It lives under `custom/`, which `/aios:update` never syncs. A listed skill that is not installed is dropped; an installed
+ * skill the file does not list lands in a last theme with id `other` (empty title: the renderer names it) and keeps its
+ * frontmatter description. `active` = Claude Code can load it, i.e. `<claude config>/skills/<folder>` exists.
+ */
+export function skillThemes(): { themes: SkillTheme[]; total: number } {
+  const root = frameworkRoot();
+  const bySlug = new Map<string, Skill>();
+  for (const s of discoverSkills()) {
+    const slug = path.basename(path.dirname(s.filePath));
+    if (!bySlug.has(slug) || s.group === 'custom') bySlug.set(slug, s);   // custom/ overrides a bundled skill of the same name
+  }
+  const userSkills = path.join(claudeConfigDir(), 'skills');
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  const item = (slug: string, s: Skill, when?: unknown, also?: unknown): SkillThemeItem => ({
+    name: slug,
+    when: str(when) || s.description,
+    also: str(also),
+    path: s.filePath,
+    active: fs.existsSync(path.join(userSkills, slug)),
+  });
+  const list = (v: unknown): Record<string, unknown>[] =>
+    (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) as Record<string, unknown>[] : []);
+  let raw: unknown = null;
+  if (root) { try { raw = JSON.parse(fs.readFileSync(path.join(root, 'skills', 'custom', `_themes.${resolvedLocale()}.json`), 'utf8')); } catch { /* no file, or not JSON */ } }
+  const themes: SkillTheme[] = [];
+  const placed = new Set<string>();
+  for (const t of list(raw && typeof raw === 'object' ? (raw as { themes?: unknown }).themes : null)) {
+    const groups: SkillTheme['groups'] = [];
+    for (const g of list(t.groups)) {
+      const out: SkillThemeItem[] = [];
+      for (const e of list(g.skills)) {
+        const slug = str(e.name);
+        const s = bySlug.get(slug);
+        if (!s || placed.has(slug)) continue;
+        placed.add(slug);
+        out.push(item(slug, s, e.when, e.also));
+      }
+      if (out.length) groups.push({ title: str(g.title), skills: out });
+    }
+    if (groups.length) themes.push({ id: str(t.id) || 'theme' + themes.length, title: str(t.title), intro: str(t.intro), groups });
+  }
+  const rest = [...bySlug.entries()].filter(([slug]) => !placed.has(slug)).sort((a, b) => a[0].localeCompare(b[0]));
+  if (rest.length) themes.push({ id: 'other', title: '', intro: '', groups: [{ title: '', skills: rest.map(([slug, s]) => item(slug, s)) }] });
+  return { themes, total: bySlug.size };
+}
+
 export function countNotes(kind: 'declared' | 'observed' | 'projects'): number {
   const v = vaultRoot();
   if (!v) return 0;

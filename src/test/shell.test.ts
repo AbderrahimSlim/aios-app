@@ -148,6 +148,36 @@ test('discoverAgents reads only agent-tagged frontmatter', () => {
   assert.equal(a[0].name, 'email-drafter');
 });
 
+test('skill themes: the operator file orders and describes, an unlisted skill lands in other, a missing one is dropped', () => {
+  const w = (rel: string, content: string) => { const p = path.join(root, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content); };
+  w('skills/aios/plan-it/SKILL.md', '---\nname: plan-it\ndescription: Plans things\n---\n');
+  w('skills/aios/zeta/SKILL.md', '---\nname: zeta\ndescription: Zeta things\n---\n');
+  const file = path.join(root, 'skills', 'custom', '_themes.fr.json');
+  w('skills/custom/_themes.fr.json', JSON.stringify({ themes: [
+    { id: 'dev', title: 'Dev', intro: 'In order', groups: [{ title: '1. Plan', skills: [{ name: 'plan-it', when: 'Planifier', also: 'x : /p' }, { name: 'ghost' }, { name: 'plan-it' }] }] },
+    { id: 'empty', title: 'Empty', groups: [{ title: '', skills: [{ name: 'ghost' }] }] },
+  ] }));
+  const prev = aios.resolvedLocale();
+  try {
+    aios.setSystemLocale('fr');
+    if (aios.resolvedLocale() !== 'fr') return;   // a shell.json pinning another locale: nothing to check
+    const r = aios.skillThemes();
+    assert.deepEqual(r.themes.map((t) => t.id), ['dev', 'other'], 'a theme with no installed skill is dropped; the rest goes to other');
+    const dev = r.themes[0].groups[0];
+    assert.equal(dev.skills.length, 1, 'not installed or listed twice: shown once');
+    assert.deepEqual({ ...dev.skills[0], path: '' }, { name: 'plan-it', when: 'Planifier', also: 'x : /p', path: '', active: false });
+    const other = r.themes[1].groups[0].skills.map((s) => s.name);
+    assert.ok(other.includes('zeta') && !other.includes('plan-it'));
+    assert.equal(r.themes[1].groups[0].skills.find((s) => s.name === 'zeta')?.when, 'Zeta things', 'unlisted: its own description');
+    aios.setSystemLocale('en');
+    assert.deepEqual(aios.skillThemes().themes.map((t) => t.id), ['other'], 'no en file: everything in other');
+  } finally {
+    aios.setSystemLocale(prev);
+    fs.rmSync(file);
+    fs.rmSync(path.join(root, 'skills'), { recursive: true, force: true });
+  }
+});
+
 test('agent purposes: the operator translation for the UI locale wins, the frontmatter stands otherwise', () => {
   const file = path.join(root, 'agents', 'custom', '_descriptions.fr.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
