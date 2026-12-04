@@ -936,14 +936,22 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
        left alone, because permission defaults live there and a first-run nag appears without them. */
     const inherited = Object.keys(process.env)
       .filter((k) => (/^CLAUDE_CODE_/.test(k) && k !== 'CLAUDE_CODE_FORCE_SESSION_PERSIST') || k === 'CLAUDECODE' || k === 'CLAUDE_PID' || k === 'CLAUDE_EFFORT')
-      .map((k) => `-u ${k}`).join(' ');
+      .map((k) => process.platform === 'win32' ? `Remove-Item Env:${k} -ErrorAction SilentlyContinue; ` : `-u ${k}`).join(process.platform === 'win32' ? '' : ' ');
     /* permissions.ask: the permission step must raise its dialog on ANY machine. An operator's own allow rule (seen on the
        maintainer's Mac: "Bash(touch *)") let the command run unasked and failed the gate before tonight's changes too; an
        ask rule outranks an allow rule, so the dialog appears whatever the user settings say. */
     const flags = JSON.stringify({ disableAllHooks: true, remoteControlAtStartup: false, statusLine: { type: 'command', command: 'true' }, permissions: { ask: ['Bash(touch:*)', 'Bash(touch *)'] } });
+    /* Windows PowerShell 5.1 has neither `&&` nor `env`, and strips the quotes of a JSON argument: the settings go in a file. */
+    const win32 = process.platform === 'win32';
+    const settingsFile = path.join(dir, 'smoke-settings.json');
+    if (win32) fs.writeFileSync(settingsFile, flags);
+    const launch = win32
+      ? `const cmd = 'cd ' + shq(${JSON.stringify(dir)}) + '; ' + ${JSON.stringify(inherited)} + CLAUDE + ' --model haiku --name ' + shq(${JSON.stringify(name)})
+        + ' --permission-mode default --strict-mcp-config --settings ' + shq(${JSON.stringify(settingsFile)});`
+      : `const cmd = 'cd ' + shq(${JSON.stringify(dir)}) + ' && env ${inherited} ' + CLAUDE + ' --model haiku --name ' + shq(${JSON.stringify(name)})
+        + ' --permission-mode default --strict-mcp-config --settings ' + shq(${JSON.stringify(flags)});`;
     const opened = await js<number | null>(`(async () => {
-      const cmd = 'cd ' + shq(${JSON.stringify(dir)}) + ' && env ${inherited} ' + CLAUDE + ' --model haiku --name ' + shq(${JSON.stringify(name)})
-        + ' --permission-mode default --strict-mcp-config --settings ' + shq(${JSON.stringify(flags)});
+      ${launch}
       return await createPane({ name: ${JSON.stringify(name)}, cmd, bypassReady: true });
     })()`);
     if (typeof opened !== 'number') return fail('createPane returned no pane');
@@ -1245,6 +1253,8 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
       if (paneId >= 0) await js(`(() => { if (panes.has(${paneId})) closePane(${paneId}); return true; })()`).catch(() => undefined);
       if (priorMode === 'chat' || priorMode === 'terminal') await js(`chatSkinSetMode(${JSON.stringify(priorMode)}, { persist: false })`).catch(() => undefined);   // the live mode goes back to what the run found
       for (let i = 0; i < 40 && [...kids].some(alive); i++) await sleep(250);
+      /* Windows has no process tree to wait on here: give the session the same time to leave the registry. */
+      for (let i = 0; i < 40 && process.platform === 'win32' && sessionId && aios.listRunningAgents().some((a) => a.sessionId === sessionId); i++) await sleep(250);
       const left = [...kids].filter(alive);
       if (left.length) {
         problems.push(`closing the pane left process(es) ${left.join(',')} running; killed by pid`);
@@ -1257,7 +1267,7 @@ async function chatViewSmoke(win: BrowserWindow): Promise<SmokeChatVerdict> {
     let removed = '';
     try {
       // the temp folder: only if it is still exactly what this run made
-      if (path.dirname(dir) === tmpRoot && path.basename(dir) === `aios-smoke-chat-${tag}`) { fs.rmSync(dir, { recursive: true, force: true }); removed = 'temp folder'; }
+      if (path.dirname(dir) === tmpRoot && path.basename(dir) === `aios-smoke-chat-${tag}`) { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }); removed = 'temp folder'; }
       // Claude Code's per-cwd transcript folder: named after the real path, verified before deleting
       const projects = path.join(aios.claudeConfigDir(), 'projects');
       const slug = dir.replace(/[^A-Za-z0-9]/g, '-');

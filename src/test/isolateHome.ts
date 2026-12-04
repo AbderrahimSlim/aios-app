@@ -20,6 +20,9 @@ if (process.env.USERPROFILE && !process.env.AIOS_REAL_USERPROFILE) process.env.A
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 process.env.AIOS_TEST_HOME = home;
+/* Windows PowerShell 5.1 resolves LocalApplicationData under USERPROFILE and answers nothing for a folder that is
+   not there: `Receive-Job` then fails and a job's output is lost. */
+if (process.platform === 'win32') for (const d of ['Local', 'Roaming']) fs.mkdirSync(path.join(home, 'AppData', d), { recursive: true });
 process.on('exit', () => {
   try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* best effort; out/ is disposable */ }
 });
