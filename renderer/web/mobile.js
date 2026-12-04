@@ -17,8 +17,10 @@
   const pad = (n) => String(n).padStart(2, '0');
   const dayLabel = () => new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase());
   const IS_WIN = ((window.__AIOS_HOST__ || {}).platform || '') === 'win32';
-  /* Quoting for the host's shell, as app.js's shq (PowerShell on Windows, POSIX elsewhere). */
-  const shq = (s) => { const str = String(s); return IS_WIN ? `'${str.replace(/'/g, "''")}'` : `'${str.replace(/'/g, `'\\''`)}'`; };
+  /* Quoting for the host's shell, as app.js's shq (PowerShell on Windows, POSIX elsewhere). PowerShell
+     also closes the string at a typographic quote, which a phone types by itself. A line break or tab
+     becomes a space: the task box is multi-line and pty:run refuses a control character. */
+  const shq = (s) => { const str = String(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' '); return IS_WIN ? `'${str.replace(/['‘’‚‛]/g, (q) => q + q)}'` : `'${str.replace(/'/g, `'\\''`)}'`; };
   const handleOf = (name) => String(name || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
 
   let toastTimer = null;
@@ -343,7 +345,7 @@
     byId.set(v.id, v);
     /* A new terminal runs its command once sized (app.js does the same); a terminal taken back
        swallows this run on the host, so nothing is typed into the live session. */
-    if (cmd) setTimeout(() => { void ipc.invoke('pty:run', { id: v.id, cmd }).catch(() => {}); }, 500);
+    if (cmd) setTimeout(() => { void ipc.invoke('pty:run', { id: v.id, cmd }).then((ok) => { if (ok === false) toast('Lancement refusé : la commande n’a pas été tapée.'); }).catch(() => {}); }, 500);
     sizePty(v);
     void startChat(v);
   }

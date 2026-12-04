@@ -215,6 +215,31 @@ test('a named session: the name becomes a handle, the task is quoted for PowerSh
   assert.equal(p.$('m-toast').textContent, 'Donne un nom à la session.');
 });
 
+test('a task typed on several lines, with the phone\'s curly apostrophe, still makes one typable command', async () => {
+  const p = page(host());
+  await p.act('session');
+  p.$('m-sheet-text').value = 'prépare l’écriture\r\n\n- la TVA\tpuis le solde';
+  p.$('m-sheet-name').value = 'compta';
+  p.$('m-picker-sheet').dispatch('submit');
+  await flush();
+  const cmd: string = p.of('pty:spawn')[0].a[0].cmd;
+  assert.equal(cmd, "claude --name compta 'prépare l’’écriture - la TVA puis le solde'");
+  assert.doesNotMatch(cmd, /[\u0000-\u001f\u007f-\u009f]/, 'pty:run refuses a control character');
+});
+
+test('a launch the host refuses to type is said, never a silent empty terminal', async () => {
+  const p = page(host({ 'pty:run': () => false }));
+  await p.act('close-session');
+  await p.t.advance(500);
+  assert.match(p.$('m-toast').textContent, /Lancement refusé/);
+
+  // control: an accepted command says nothing
+  const q = page(host());
+  await q.act('close-session');
+  await q.t.advance(500);
+  assert.equal(q.$('m-toast').textContent, '');
+});
+
 test('a terminal held by another page is not opened a second time; a free one is taken back', async () => {
   const held = page(host({ 'host:ptys': () => [{ id: 3, name: 'close-session', attached: true, mine: false }] }));
   await held.act('close-session');
