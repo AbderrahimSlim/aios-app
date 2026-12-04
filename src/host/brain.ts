@@ -19,6 +19,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { activity, INBOX } from './scheduler';
+import { vaultCommit } from './vaultCommit';
 
 export interface BrainConfig {
   githubClientId?: string; githubClientSecret?: string; githubAppSlug?: string;
@@ -437,11 +438,8 @@ export class Brain {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         const stamp = new Date().toLocaleString('fr-FR');
         fs.appendFileSync(target, `${fs.existsSync(target) ? '\n' : ''}- ${stamp} — ${text.replace(/\n/g, '\n  ')} _(via aios-brain)_\n`);
-        await new Promise<void>((resolve) => {
-          const r = path.relative(this.framework, target);
-          const git = (args: string[], cb: () => void) => execFile('git', ['-c', 'user.name=AIOS brain', '-c', 'user.email=brain@aios.local', '-C', this.framework, ...args], { windowsHide: true }, () => cb());
-          git(['add', '--', r], () => git(['commit', '-q', '-m', `brain: note in ${rel(target)}`, '--', r], resolve));
-        });
+        const err = await vaultCommit(this.framework, [target], `brain: note in ${rel(target)}`, { name: 'AIOS brain', email: 'brain@aios.local' });
+        if (err) activity(this.hostHome, 'brain', `commit impossible pour ${rel(target)} : ${err}`);
         activity(this.hostHome, 'brain', `note ajoutée via aios-brain : ${rel(target)}`);
         return `Ajouté à ${rel(target)}.`;
       }

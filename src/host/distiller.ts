@@ -22,12 +22,13 @@
    Never the past: on first start every existing transcript is checkpointed at its current end.
    Background work: it waits while the 5-hour quota is over the governor's threshold, runs one
    distillation at a time and at most `maxPerHour` per hour. */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { findClaude } from '../jarvis/conductor';
 import { activity, fiveHourPct } from './scheduler';
+import { vaultCommit } from './vaultCommit';
 
 const PROJECTS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 const CHECKPOINTS = path.join(os.homedir(), '.aios', 'memory-checkpoints.json');
@@ -309,15 +310,9 @@ export class Distiller {
     });
   }
 
-  /** One commit with ONLY these files (`git commit -- <paths>`), whatever else is staged or dirty. */
-  private commit(files: string[], message: string): Promise<void> {
-    return new Promise((resolve) => {
-      const rel = files.map((f) => path.relative(this.o.framework, f));
-      const git = (args: string[], cb: (e: Error | null) => void) => execFile('git', ['-c', 'user.name=AIOS memory', '-c', 'user.email=memory@aios.local', '-C', this.o.framework, ...args], { windowsHide: true }, (e) => cb(e));
-      git(['add', '--', ...rel], () => git(['commit', '-q', '-m', message, '--', ...rel], (e) => {
-        if (e) activity(this.o.hostHome, 'memory', `commit mémoire impossible : ${String(e.message).slice(0, 160)}`);
-        resolve();
-      }));
-    });
+  /** One commit with ONLY these files, whatever else is staged or dirty. */
+  private async commit(files: string[], message: string): Promise<void> {
+    const err = await vaultCommit(this.o.framework, files, message, { name: 'AIOS memory', email: 'memory@aios.local' });
+    if (err) activity(this.o.hostHome, 'memory', `commit mémoire impossible : ${err}`);
   }
 }
