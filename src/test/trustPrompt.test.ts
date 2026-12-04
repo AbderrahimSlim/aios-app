@@ -14,6 +14,11 @@ test('the added-directory question is recognised, however the terminal wraps it'
   assert.equal(isTrustPrompt(screen), true);
 });
 
+test('the unnumbered wording of Claude Code 2.1.336 is recognised', () => {
+  const screen = "Adding a new directory: C:\\Users\\x\\.aios\\run\\handoff-ab12\n\nThis session hasn't worked here before. Is this a directory you created or one you trust?\n\n ❯ No, start without it\n   Yes, add it\n\nEnter to confirm · Esc to exit";
+  assert.equal(isTrustPrompt(screen), true);
+});
+
 test('the working-folder question is recognised too', () => {
   assert.equal(isTrustPrompt('Do you trust the files in this folder?\n ❯ 1. Yes, proceed\n   2. No, exit'), true);
   assert.equal(isTrustPrompt('❯ 1. Yes, I trust this folder\n  2. No, exit'), true);

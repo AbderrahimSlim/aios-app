@@ -2,8 +2,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cronMatches, nextRun, parseCron } from '../host/cron';
-import { parseRoutine } from '../host/scheduler';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { parseRoutine, Scheduler } from '../host/scheduler';
 import { candidateBlock, exchanges, isDuplicate, isRitual, parseFacts, sensitive } from '../host/distiller';
+
+test('a routine is "ok" only once its session has really started', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-sched-'));
+  const dir = path.join(root, 'vault', '00 - notes', 'routines');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'essai-demarrage.md'), '---\nschedule: "0 18 * * 0"\n---\nFais le travail.\n');
+  let started = false;
+  const s = new Scheduler({ framework: root, hostHome: root, isLive: () => false, liveCount: () => 0, sessionStarted: () => started });
+  const state = () => JSON.parse(fs.readFileSync(path.join(os.homedir(), '.aios', 'health', 'routine-essai-demarrage.json'), 'utf8')).state;
+  const at = (min: number) => new Date(2026, 11, 6, 18, min);   // a Sunday
+  s.tick(at(0));
+  assert.equal(state(), 'pending', 'launched is not started');
+  s.tick(at(4));
+  assert.equal(state(), 'pending');
+  s.tick(at(5));
+  assert.equal(state(), 'fail', 'five minutes without a session');
+  started = true;
+  s.tick(at(6));
+  assert.equal(state(), 'ok', 'the question was answered: the session started');
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 test('cron: fields, lists, ranges, steps, both day fields', () => {
   const c = parseCron('0 8 * * 1-5');

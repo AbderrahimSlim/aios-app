@@ -31,6 +31,8 @@ export interface SchedulerDeps {
   hostHome: string;
   isLive: (name: string) => boolean;
   liveCount: (prefix: string) => number;
+  /** Is a Claude session of that name really running (its registry, not its terminal)? */
+  sessionStarted: (name: string) => boolean;
   askJarvis?: (text: string) => void;
   /** The voice assistant's display name (jarvis/identity.ts), for the messages; default: Jarvis. */
   assistantName?: string;
@@ -91,6 +93,23 @@ export class Scheduler {
   /** Runs written to the inbox whose session is not live YET (the bus takes a moment): slug → when. */
   private readonly launched = new Map<string, number>();
   private static readonly LAUNCH_GRACE_MS = 3 * 60 * 1000;
+  /** Launched runs whose Claude session has not been seen yet. A launch is not a start: the session can
+      wait on a question in its tab (folder trust), and the health file used to say "ok" meanwhile. */
+  private readonly starting = new Map<string, { at: number; late: boolean }>();
+  private static readonly START_LIMIT_MS = 5 * 60 * 1000;
+
+  private checkStart(r: Routine, now: Date): void {
+    const s = this.starting.get(r.slug);
+    if (!s) return;
+    if (this.d.sessionStarted(`routine-${r.slug}`)) {
+      this.starting.delete(r.slug);
+      this.next(r, now, 'ok', `démarrée le ${now.toLocaleString('fr-FR')}`);
+    } else if (!s.late && now.getTime() - s.at >= Scheduler.START_LIMIT_MS) {
+      s.late = true;                                      // still watched: answering the question makes it ok
+      activity(this.d.hostHome, 'routine', `« ${r.slug} » lancée mais pas démarrée`);
+      this.next(r, now, 'fail', `lancée mais pas démarrée : regarde l’onglet routine-${r.slug}, il attend sans doute une réponse`);
+    }
+  }
 
   /** Launched recently and not yet visible as a live session. */
   private pending(): string[] {
@@ -141,6 +160,7 @@ export class Scheduler {
     this.lastTick = minute;
     for (const r of this.routines()) {
       if ('error' in r) { this.health(path.basename(r.file, '.md'), 'fail', `routine illisible : ${r.error}`, Date.now() + 24 * 3600_000); continue; }
+      this.checkStart(r, now);
       if (!r.enabled) continue;
       const due = cronMatches(r.cron, now);
       if (due && !this.deferred.has(r.slug)) this.deferred.set(r.slug, now.getTime());
@@ -189,11 +209,12 @@ export class Scheduler {
       fs.renameSync(tmp, path.join(INBOX, `${stamp}-routine-${r.slug}.json`));
       this.launched.set(r.slug, Date.now());
       activity(this.d.hostHome, 'routine', `« ${r.slug} » lancée (session routine-${r.slug})`);
-      this.next(r, now, 'ok', `lancée le ${now.toLocaleString('fr-FR')}`);
+      this.starting.set(r.slug, { at: now.getTime(), late: false });
+      this.next(r, now, 'pending', `lancée le ${now.toLocaleString('fr-FR')}, démarrage attendu`);
     } catch (e) { this.next(r, now, 'fail', `inbox : ${String(e)}`); }
   }
 
-  private next(r: Routine, now: Date, state: 'ok' | 'warn' | 'fail', detail: string): void {
+  private next(r: Routine, now: Date, state: 'ok' | 'warn' | 'fail' | 'pending', detail: string): void {
     const n = nextRun(r.cron, now);
     this.health(r.slug, state, detail, (n ? n.getTime() : now.getTime() + 24 * 3600_000) + 3600_000);
   }

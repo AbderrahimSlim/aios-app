@@ -136,7 +136,8 @@ async function start(): Promise<void> {
     if (roots?.framework) {
       const framework = roots.framework;
       const { Scheduler, activity, INBOX } = await import('./scheduler');
-      const sched = new Scheduler({ framework, hostHome: HOST_HOME, isLive: (n) => gw.isLive(n), liveCount: (p) => gw.liveCount(p), assistantName: who.name, askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
+      const { listSessions } = await import('./mobile');
+      const sched = new Scheduler({ framework, hostHome: HOST_HOME, isLive: (n) => gw.isLive(n), liveCount: (p) => gw.liveCount(p), sessionStarted: (n) => listSessions().some((s) => s.name === n || s.aliases.includes(n)), assistantName: who.name, askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
       if (process.env.AIOS_SCHEDULER !== '0') sched.start();
       /* aios-brain: the vault as a remote MCP connector (own loopback port, published alone by Funnel). */
       if (process.env.AIOS_BRAIN !== '0') {
