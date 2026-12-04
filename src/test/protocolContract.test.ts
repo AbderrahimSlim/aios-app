@@ -521,7 +521,7 @@ test('PROTOCOL: the bus decisions are byte-identical across both fulfillers', ()
 /* The request BODY, byte-identical for the same reason: contract 2 has both surfaces racing, so a
    request must survive identically whichever one wins. This file carried a comment asking for
    byte-identity and drifted from its sibling anyway — a comment is not a guard. */
-const BUSPAYLOAD_SHA = '874d11d61dc3b8e1';
+const BUSPAYLOAD_SHA = 'f618dddcc50c5e72';
 
 test('PROTOCOL: the request payload is byte-identical across both fulfillers', () => {
   const src = fs.readFileSync('src/core/busPayload.ts', 'utf8');
@@ -591,14 +591,14 @@ test('PROTOCOL: the resume index is byte-identical across both fulfillers', () =
     'resumeIndex.ts changed: make the same edit in the sibling repo and update RESUME_INDEX_SHA in BOTH.');
 });
 
-const PRIVATE_RUN_SHA = '6383fdd3758496ab';
+const PRIVATE_RUN_SHA = '67ba0fba45112457';
 test('PROTOCOL: private run files are written by byte-identical code in both surfaces', () => {
   const src = fs.readFileSync('src/main/privateRun.ts', 'utf8');
   assert.equal(crypto.createHash('sha256').update(src).digest('hex').slice(0, 16), PRIVATE_RUN_SHA,
     'privateRun.ts changed: make the same edit in the sibling repo and update PRIVATE_RUN_SHA in BOTH.');
 });
 
-const HANDOFF_DIR_SHA = 'ca911564e51186b7';
+const HANDOFF_DIR_SHA = '2786ebadd05ba40a';
 test('PROTOCOL: handed-over files get their own folder by byte-identical code in both surfaces', () => {
   const src = fs.readFileSync('src/main/handoffDir.ts', 'utf8');
   assert.equal(crypto.createHash('sha256').update(src).digest('hex').slice(0, 16), HANDOFF_DIR_SHA,

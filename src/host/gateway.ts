@@ -318,6 +318,7 @@ export class Gateway {
    *  into the live session), and every request for a pty from before this host started. */
   private ptyOp(c: Client, m: { t: 'invoke' | 'send'; ch: string; a: unknown[]; id?: number }): boolean {
     if (!m.ch.startsWith('pty:') || m.ch === 'pty:spawn') return false;
+    if (m.ch === 'pty:busy') return this.busyOp(c, m);
     const arg = m.a[0] as { id?: unknown; data?: unknown; cols?: unknown; rows?: unknown } | number | undefined;
     const rec = this.router.get(typeof arg === 'number' ? arg : arg?.id);
     if (!rec) return false;
@@ -334,6 +335,25 @@ export class Gateway {
       default: reply(null); return true;   // cwd, record…: not available for a pty from a previous host
     }
     reply(true);
+    return true;
+  }
+
+  /** pty:busy over a list that names a pty from a previous host: main.ts does not know it and would answer
+   *  "cannot tell", so its tab could never be closed. Those are read here, from the supervisor's pid. */
+  private busyOp(c: Client, m: { t: 'invoke' | 'send'; a: unknown[]; id?: number }): boolean {
+    const ids = Array.isArray(m.a[0]) ? m.a[0].map(Number) : [];
+    const foreign = ids.flatMap((id) => { const f = this.router.get(id)?.foreign; return f && f.pid > 0 ? [{ id, pid: f.pid }] : []; });
+    if (!foreign.length || m.t !== 'invoke' || typeof m.id !== 'number') return false;
+    const reqId = m.id;
+    void (async () => {
+      const out = { ...(await ipcMain.handlers.get('pty:busy')?.({ sender: c.wc }, ids) as Record<number, unknown> | undefined) };
+      /* Loaded late: the main process modules must come after the electron shim. */
+      const aios = await import('../main/aios');
+      const table = await aios.processTableNow();
+      const first = table === null ? null : aios.firstChildOf(foreign.map((f) => f.pid), table);
+      for (const f of foreign) out[f.id] = first === null || first[f.pid] < 0 ? null : { shell: f.pid, child: first[f.pid] };
+      this.out(c, { t: 'res', id: reqId, ok: true, v: out });
+    })().catch((e) => this.out(c, { t: 'res', id: reqId, ok: false, e: String((e && e.message) || e) }));
     return true;
   }
 
@@ -361,7 +381,12 @@ export class Gateway {
           setTimeout(() => { write(String.fromCharCode(13)); verdict(true, 'delivered headless'); }, 250);
           return;
         }
-        case 'closeByName': if (rec) { if (rec.foreign) rec.foreign.kill(); else ipcMain.emit('pty:kill', { sender: this.router.wc }, { id: rec.id }); } return;
+        case 'closeByName': {
+          if (rec) { if (rec.foreign) rec.foreign.kill(); else ipcMain.emit('pty:kill', { sender: this.router.wc }, { id: rec.id }); }
+          /* The bus holds the request until the window says what it did. */
+          ipcMain.emit('bus:closeResult', { sender: this.router.wc }, { ask: String(p.ask || name), closed: rec ? 1 : 0, busy: [], refused: false });
+          return;
+        }
         default: return;                                  // focusByName: nothing to show
       }
     } catch (e) { console.error('[host] headless bus request failed:', e); }
