@@ -76,6 +76,13 @@ async function start(): Promise<void> {
   require('../main/main');
   setImmediate(() => app.markReady());
 
+  /* Read-only bookkeeping (MyLittleCRM), when jarvis.json names its API: { "mylittlecrm": "http://127.0.0.1:3001/api" }. */
+  const mlcServers = () => {
+    let url = '';
+    try { url = String(JSON.parse(fs.readFileSync(path.join(HOST_HOME, 'jarvis.json'), 'utf8').replace(/^\uFEFF/, '')).mylittlecrm || ''); } catch { url = ''; }
+    return url ? { mylittlecrm: { command: process.execPath, args: [path.join(__dirname, '..', 'jarvis', 'mlcMcp.js')], env: { MLC_URL: url } } } : undefined;
+  };
+
   let jarvis: import('../jarvis/host').JarvisApi | undefined;
   /* Jarvis: the voice conductor (AIOS_JARVIS=0 to leave it off). */
   if (process.env.AIOS_JARVIS !== '0') {
@@ -95,12 +102,7 @@ async function start(): Promise<void> {
               args: [path.join(__dirname, '..', 'jarvis', 'nodesMcp.js')],
               env: { AIOS_HOST_PORT: String(port), AIOS_INTERNAL_TOKEN_FILE: path.join(HOST_HOME, 'internal.token'), AIOS_SCREENS_DIR: path.join(roots.framework, 'vault', '02 - assets', 'generated', 'screens') },
             },
-            /* Read-only bookkeeping (MyLittleCRM), when jarvis.json names its API: { "mylittlecrm": "http://127.0.0.1:3001/api" }. */
-            ...(() => {
-              let url = '';
-              try { url = String(JSON.parse(fs.readFileSync(path.join(HOST_HOME, 'jarvis.json'), 'utf8').replace(/^﻿/, '')).mylittlecrm || ''); } catch { url = ''; }
-              return url ? { mylittlecrm: { command: process.execPath, args: [path.join(__dirname, '..', 'jarvis', 'mlcMcp.js')], env: { MLC_URL: url } } } : {};
-            })(),
+            ...mlcServers(),
             ...google.servers,
           },
         });
@@ -116,14 +118,12 @@ async function start(): Promise<void> {
     try {
       const { ipcMain } = await import('./electronShim');
       const roots = (await ipcMain.handlers.get('fs:roots')?.({ sender: null })) as { framework?: string | null } | undefined;
-      let url = '';
-      try { url = String(JSON.parse(fs.readFileSync(path.join(HOST_HOME, 'jarvis.json'), 'utf8').replace(/^﻿/, '')).mylittlecrm || ''); } catch { url = ''; }
       if (roots?.framework) {
         const { AgentChat } = await import('./agentChat');
         gw.agentChat = new AgentChat({
           framework: roots.framework,
           hostHome: HOST_HOME,
-          mcpServers: url ? { mylittlecrm: { command: process.execPath, args: [path.join(__dirname, '..', 'jarvis', 'mlcMcp.js')], env: { MLC_URL: url } } } : {},
+          mcpServers: mlcServers() || {},
         });
       }
     } catch (e) { console.error('[agent-chat] failed to start:', e); }
@@ -137,7 +137,15 @@ async function start(): Promise<void> {
       const framework = roots.framework;
       const { Scheduler, activity, INBOX } = await import('./scheduler');
       const { listSessions } = await import('./mobile');
-      const sched = new Scheduler({ framework, hostHome: HOST_HOME, isLive: (n) => gw.isLive(n), liveCount: (p) => gw.liveCount(p), sessionStarted: (n) => listSessions().some((s) => s.name === n || s.aliases.includes(n)), assistantName: who.name, askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
+      /* A pty that outlived the previous host is numbered 1_000_000 + sid (gateway FOREIGN_BASE):
+         the main process does not know it, so it is killed through the bridge. */
+      const closeTerminals = (name: string) => {
+        for (const p of gw.ptys().filter((x) => x.name === name)) {
+          const orphan = bridge.orphans.find((o) => 1_000_000 + o.rec.sid === p.id);
+          if (orphan) orphan.pty.kill(); else ipcMain.emit('pty:kill', { sender: null }, { id: p.id });
+        }
+      };
+      const sched = new Scheduler({ framework, hostHome: HOST_HOME, terminals: () => gw.ptys().map((p) => p.name), sessions: () => listSessions(), closeTerminals, assistantName: who.name, askJarvis: jarvis ? (t) => jarvis!.ask(t) : undefined });
       if (process.env.AIOS_SCHEDULER !== '0') sched.start();
       /* aios-brain: the vault as a remote MCP connector (own loopback port, published alone by Funnel). */
       if (process.env.AIOS_BRAIN !== '0') {
@@ -157,12 +165,15 @@ async function start(): Promise<void> {
          on its own or is closed from the Sessions tab. */
       if (readJson('jarvis.json').mobileSession === true) {
         const mobile = who.mobileSession;
-        const keep = () => {
-          if (gw.isLive(mobile) || sched.blocked()) return;
+        const keep = (retry = true) => {
+          const state = sched.revive(mobile);
+          if (state === 'closed' && retry) setTimeout(() => keep(false), 15_000);   // once the dead terminal has exited
+          if (state !== 'start' || sched.blocked()) return;
           try {
             fs.mkdirSync(INBOX, { recursive: true });
             const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
             fs.writeFileSync(path.join(INBOX, `${stamp}-${mobile}.json`), JSON.stringify({ name: mobile, task: `Tu es la session mobile de ${who.name} : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.`, tier: 'scale', effort: 'medium' }));
+            sched.track(mobile);
             activity(HOST_HOME, 'bus', `session « ${mobile} » relancée pour l’app Claude`);
           } catch (e) { console.error(`[host] ${mobile} keep-alive:`, e); }   // a timer must never crash the host
         };

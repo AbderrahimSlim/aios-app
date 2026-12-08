@@ -17,22 +17,29 @@
      read from Claude Code's status-line cache; a deferred run is retried every minute for two hours;
    - at most `maxConcurrent` routine sessions at once (default 2);
    - never two runs of the same routine at once.
+   A terminal outlives its task (Claude stays interactive, then the shell stays), so "running" is judged
+   from Claude's session registry (see `active`), never from the terminal alone. Before the next run the
+   finished terminal is CLOSED: while it is open, the bus only reveals an idle session of that name
+   instead of spawning, and a page that spawns the name takes the old terminal back without typing the
+   command. The new run is launched on a later tick, once nothing of that name is left.
    Each routine reports to ~/.aios/health/routine-<slug>.json (the contract the Health card reads),
    and every run, deferral and skip is appended to ~/.aios/host/activity.jsonl. */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Cron, cronMatches, nextRun, parseCron } from './cron';
+import type { SessionRow } from './mobile';
 
 export interface Governor { maxFiveHourPct: number; maxConcurrent: number; }
 export interface Routine { slug: string; file: string; cron: Cron; schedule: string; enabled: boolean; via: 'agent' | 'jarvis'; agent?: string; tier?: string; effort?: string; task: string; }
 export interface SchedulerDeps {
   framework: string;
   hostHome: string;
-  isLive: (name: string) => boolean;
-  liveCount: (prefix: string) => number;
-  /** Is a Claude session of that name really running (its registry, not its terminal)? */
-  sessionStarted: (name: string) => boolean;
+  /** Names of the host's open terminals (a finished task leaves its terminal open). */
+  terminals: () => string[];
+  /** Claude Code's session registry: the sessions really running. */
+  sessions: () => SessionRow[];
+  closeTerminals: (name: string) => void;
   askJarvis?: (text: string) => void;
   /** The voice assistant's display name (jarvis/identity.ts), for the messages; default: Jarvis. */
   assistantName?: string;
@@ -42,6 +49,8 @@ export interface SchedulerDeps {
 export const INBOX = path.join(os.homedir(), '.aios', 'spawn-inbox');
 const HEALTH = path.join(os.homedir(), '.aios', 'health');
 const DEFER_LIMIT_MS = 2 * 60 * 60 * 1000;
+/** An idle session counts as finished only after this: a fresh one is idle before its first turn. */
+const QUIET_MS = 5 * 60 * 1000;
 
 export function activity(hostHome: string, kind: string, text: string): void {
   try { fs.appendFileSync(path.join(hostHome, 'activity.jsonl'), JSON.stringify({ at: Date.now(), kind, text }) + '\n'); } catch { /* best effort */ }
@@ -101,7 +110,7 @@ export class Scheduler {
   private checkStart(r: Routine, now: Date): void {
     const s = this.starting.get(r.slug);
     if (!s) return;
-    if (this.d.sessionStarted(`routine-${r.slug}`)) {
+    if (this.session(`routine-${r.slug}`).length) {
       this.starting.delete(r.slug);
       this.next(r, now, 'ok', `démarrée le ${now.toLocaleString('fr-FR')}`);
     } else if (!s.late && now.getTime() - s.at >= Scheduler.START_LIMIT_MS) {
@@ -115,15 +124,67 @@ export class Scheduler {
   private pending(): string[] {
     const now = Date.now();
     for (const [slug, at] of this.launched) {
-      if (now - at > Scheduler.LAUNCH_GRACE_MS || this.d.isLive(`routine-${slug}`)) this.launched.delete(slug);
+      if (now - at > Scheduler.LAUNCH_GRACE_MS || this.d.terminals().includes(`routine-${slug}`)) this.launched.delete(slug);
     }
     return [...this.launched.keys()];
   }
   private lastTick = 0;
+  /** Sessions launched by the host: name → has its Claude ever been seen? Kept on disk, so a restart
+      does not mistake a session still waiting on its first question for a dead one. */
+  private seen: Record<string, boolean> = {};
   private gov: Governor = { maxFiveHourPct: 70, maxConcurrent: 2 };
 
   constructor(private readonly d: SchedulerDeps) {
     this.dir = path.join(d.framework, 'vault', '00 - notes', 'routines');
+    try { this.seen = JSON.parse(fs.readFileSync(path.join(d.hostHome, 'launched-sessions.json'), 'utf8')); } catch { /* none yet */ }
+  }
+
+  private remember(name: string, started: boolean): void {
+    this.seen[name] = started;
+    try { fs.writeFileSync(path.join(this.d.hostHome, 'launched-sessions.json'), JSON.stringify(this.seen)); } catch { /* best effort */ }
+  }
+
+  /** A launch request for `name` was written to the inbox. */
+  track(name: string): void { this.remember(name, false); }
+
+  /** The running Claude sessions of that name (or renamed from it). */
+  private session(name: string): SessionRow[] {
+    const rows = this.d.sessions().filter((s) => s.name === name || s.aliases.includes(name));
+    if (rows.length && this.seen[name] === false) this.remember(name, true);
+    return rows;
+  }
+
+  /** A terminal whose Claude was launched and never seen: it may be waiting for a first answer. */
+  private awaiting(name: string): boolean { return this.seen[name] === false && this.d.terminals().includes(name); }
+
+  /** Still working or waiting: any status but a long-enough `idle`. */
+  active(name: string, now: number = Date.now()): boolean {
+    const rows = this.session(name);
+    return rows.length ? rows.some((s) => s.status !== 'idle' || now - s.updatedAt < QUIET_MS) : this.awaiting(name);
+  }
+
+  /** For a session to keep alive (idle is fine): leave it, close its dead terminal, or start it. */
+  revive(name: string): 'keep' | 'closed' | 'start' {
+    if (this.session(name).length || this.awaiting(name)) return 'keep';
+    if (!this.d.terminals().includes(name)) return 'start';
+    this.d.closeTerminals(name);
+    return 'closed';
+  }
+
+  /** Clear what a finished run left. True when there was something: launch on a later tick. */
+  private retire(name: string): boolean {
+    if (this.d.terminals().includes(name)) { this.d.closeTerminals(name); return true; }
+    if (!this.session(name).length) return false;
+    this.inbox(name, { action: 'kill', name }, new Date());   // running outside the host's terminals
+    return true;
+  }
+
+  private inbox(name: string, req: Record<string, unknown>, now: Date): void {
+    const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
+    fs.mkdirSync(INBOX, { recursive: true });
+    const tmp = path.join(INBOX, `.${stamp}-${name}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(req, null, 2));
+    fs.renameSync(tmp, path.join(INBOX, `${stamp}-${name}.json`));
   }
 
   private loadGovernor(): void {
@@ -145,7 +206,10 @@ export class Scheduler {
     this.loadGovernor();
     const pct = fiveHourPct();
     if (pct !== null && pct >= this.gov.maxFiveHourPct) return `quota 5 h à ${pct} % (seuil ${this.gov.maxFiveHourPct} %)`;
-    if (this.d.liveCount('routine-') + this.pending().length >= this.gov.maxConcurrent) return `${this.gov.maxConcurrent} routines déjà en cours`;
+    const pending = this.pending();
+    const running = new Set(this.d.terminals().filter((n) => n.startsWith('routine-') && this.active(n)));
+    for (const slug of pending) running.add(`routine-${slug}`);
+    if (running.size >= this.gov.maxConcurrent) return `${this.gov.maxConcurrent} routines déjà en cours`;
     return null;
   }
 
@@ -158,6 +222,7 @@ export class Scheduler {
     const minute = Math.floor(now.getTime() / 60_000);
     if (minute === this.lastTick) return;
     this.lastTick = minute;
+    for (const name of Object.keys(this.seen)) if (!this.seen[name]) this.session(name);
     for (const r of this.routines()) {
       if ('error' in r) { this.health(path.basename(r.file, '.md'), 'fail', `routine illisible : ${r.error}`, Date.now() + 24 * 3600_000); continue; }
       this.checkStart(r, now);
@@ -178,12 +243,14 @@ export class Scheduler {
         this.next(r, now, 'warn', 'sautée : bloquée plus de 2 h par le régulateur');
         continue;
       }
-      if (this.d.isLive(`routine-${r.slug}`) || this.pending().includes(r.slug)) {
+      if (this.active(`routine-${r.slug}`, now.getTime()) || this.pending().includes(r.slug)) {
         if (due) activity(this.d.hostHome, 'routine', `« ${r.slug} » : exécution précédente encore en cours`);
         continue;
       }
       const why = r.via === 'agent' ? this.blocked() : null;
       if (why) { if (due) activity(this.d.hostHome, 'routine', `« ${r.slug} » reportée : ${why}`); continue; }
+      try { if (r.via === 'agent' && this.retire(`routine-${r.slug}`)) continue; }
+      catch (e) { activity(this.d.hostHome, 'routine', `« ${r.slug} » : ancienne session non fermée : ${String(e)}`); continue; }
       this.deferred.delete(r.slug);
       this.run(r, now);
     }
@@ -201,12 +268,9 @@ export class Scheduler {
     const req: Record<string, unknown> = { name: `routine-${r.slug}`, task: `${r.agent ? `Mets le hat ${r.agent}. ` : ''}${r.task}\n\nC'est une routine planifiée : fais le travail, écris le résultat dans le vault, puis termine.` };
     if (r.tier) req.tier = r.tier;
     if (r.effort) req.effort = r.effort;
-    const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
     try {
-      fs.mkdirSync(INBOX, { recursive: true });
-      const tmp = path.join(INBOX, `.${stamp}-routine-${r.slug}.tmp`);
-      fs.writeFileSync(tmp, JSON.stringify(req, null, 2));
-      fs.renameSync(tmp, path.join(INBOX, `${stamp}-routine-${r.slug}.json`));
+      this.inbox(`routine-${r.slug}`, req, now);
+      this.track(`routine-${r.slug}`);
       this.launched.set(r.slug, Date.now());
       activity(this.d.hostHome, 'routine', `« ${r.slug} » lancée (session routine-${r.slug})`);
       this.starting.set(r.slug, { at: now.getTime(), late: false });

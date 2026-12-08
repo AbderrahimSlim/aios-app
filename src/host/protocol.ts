@@ -9,7 +9,8 @@
 export const PROTOCOL_VERSION = 1;
 
 export type ClientMsg =
-  | { t: 'hello'; v: number }
+  /* `bus`: whether the page handles bus intents (`shell:intent`). Absent = yes. */
+  | { t: 'hello'; v: number; bus?: boolean }
   | { t: 'invoke'; id: number; ch: string; a: unknown[] }
   | { t: 'send'; ch: string; a: unknown[] };
 
@@ -54,7 +55,7 @@ export function asClientMsg(x: unknown): ClientMsg | null {
   if (!x || typeof x !== 'object') return null;
   const m = x as Record<string, unknown>;
   const chOk = (c: unknown) => typeof c === 'string' && c.length > 0 && c.length <= LIMITS.maxChannelLen && /^[A-Za-z0-9:_-]+$/.test(c);
-  if (m.t === 'hello' && typeof m.v === 'number') return { t: 'hello', v: m.v };
+  if (m.t === 'hello' && typeof m.v === 'number') return typeof m.bus === 'boolean' ? { t: 'hello', v: m.v, bus: m.bus } : { t: 'hello', v: m.v };
   if (m.t === 'invoke' && Number.isInteger(m.id) && chOk(m.ch) && Array.isArray(m.a)) return { t: 'invoke', id: m.id as number, ch: m.ch as string, a: m.a };
   if (m.t === 'send' && chOk(m.ch) && Array.isArray(m.a)) return { t: 'send', ch: m.ch as string, a: m.a };
   return null;

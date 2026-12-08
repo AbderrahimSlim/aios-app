@@ -1,10 +1,13 @@
 /** Host: one question to one agent (agentChat.ts) — agent lookup, read-only arguments, stream parsing. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { chatArgs, eventsOf, resolveAgent } from '../host/agentChat';
+import { PassThrough } from 'node:stream';
+import { AgentChat, chatArgs, eventsOf, resolveAgent } from '../host/agentChat';
 
 function framework(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aios-agent-chat-'));
@@ -26,7 +29,7 @@ test('resolveAgent: custom first, then bundled, never a path', () => {
 });
 
 test('chatArgs: read-only tools, nothing else allowed, resume only when given', () => {
-  const base = { agentFile: 'a.md', mcpConfig: 'm.json', mcpNames: ['mylittlecrm'], message: 'Bonjour', sessionId: null, model: 'sonnet', effort: 'medium' };
+  const base = { agentFile: 'a.md', mcpConfig: 'm.json', mcpNames: ['mylittlecrm'], sessionId: null, model: 'sonnet', effort: 'medium' };
   const args = chatArgs(base);
   const val = (flag: string) => args[args.indexOf(flag) + 1];
   assert.equal(val('--tools'), 'Read,Grep,Glob');
@@ -38,6 +41,24 @@ test('chatArgs: read-only tools, nothing else allowed, resume only when given', 
   assert.ok(!args.includes('bypassPermissions'));
   const resumed = chatArgs({ ...base, sessionId: '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0' });
   assert.equal(resumed[resumed.indexOf('--resume') + 1], '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0');
+});
+
+test('ask: the message goes on stdin, never in the arguments; a broken pipe does not crash', () => {
+  const root = framework();
+  let args: readonly string[] = [];
+  let sent = '';
+  const stdin = new PassThrough();
+  stdin.setEncoding('utf8');
+  stdin.on('data', (d: string) => { sent += d; });
+  const child = Object.assign(new EventEmitter(), { stdin, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+  const fake = ((_cmd: string, a: string[]) => { args = a; return child; }) as unknown as typeof spawn;
+  const chat = new AgentChat({ framework: root, hostHome: path.join(root, 'host'), mcpServers: {}, spawn: fake });
+  const message = '--mcp-config={"mcpServers":{}}';
+  chat.ask({ agent: 'comptable', message }, () => undefined);
+  assert.ok(!args.includes(message));
+  assert.equal(args[args.indexOf('-p') + 1], '--output-format');
+  assert.doesNotThrow(() => stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+  return new Promise<void>((done) => setImmediate(() => { assert.equal(sent, message); done(); }));
 });
 
 test('eventsOf: text deltas, tool starts, the final result', () => {

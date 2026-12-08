@@ -122,12 +122,14 @@ function page(host: Record<string, Handler>, platform = 'win32', assistant?: str
   const body = new El('body');
   const acts = ['primary', 'resume', 'today', 'close-session', 'close-day', 'tasks', 'agent', 'skill', 'command', 'ingest', 'session']
     .map((a) => { const b = new El('button'); b.dataset.act = a; return b; });
+  const ctrlc = new El('button'); ctrlc.dataset.key = 'ctrlc'; ctrlc.textContent = 'Ctrl-C';
+  const back = new El('button'); back.dataset.close = 'session';
   const document = {
     body, visibilityState: 'visible',
-    getElementById: (id: string) => { if (!ids.has(id)) { const e = new El('div'); ids.set(id, e); body.append(e); } return ids.get(id)!; },
+    getElementById: (id: string) => { if (!ids.has(id)) { const e = new El('div'); e.hidden = id === 'm-picker' || id === 'm-session'; ids.set(id, e); body.append(e); } return ids.get(id)!; },
     createElement: (tag: string) => new El(tag),
     createDocumentFragment: () => new El('#fragment'),
-    querySelectorAll: (sel: string) => (sel === '[data-act]' ? acts : []),
+    querySelectorAll: (sel: string) => (sel === '[data-act]' ? acts : sel === '[data-key]' ? [ctrlc] : sel === '[data-close]' ? [back] : []),
     addEventListener: () => { /* */ },
   };
   const calls: Array<{ kind: 'invoke' | 'send'; ch: string; a: any[]; at: number }> = [];
@@ -141,11 +143,20 @@ function page(host: Record<string, Handler>, platform = 'win32', assistant?: str
     __aiosIpc: ipc, __AIOS_HOST__: { platform, ...(assistant ? { assistant } : {}) },
     glassShell: { shellConfig: async () => ({ claudeCmd: 'claude', primary: 'aios' }) },
     Terminal: FakeTerminal,
-    addEventListener: () => { /* */ },
+    addEventListener: (type: string, fn: () => void) => { if (type === 'popstate') pops.push(fn); },
+  };
+  /* The browser's history: go() lands later and raises popstate, pushState does not. */
+  const pops: Array<() => void> = [];
+  const entries: any[] = [null];
+  let at = 0;
+  const history = {
+    get state() { return entries[at]; },
+    pushState: (s: unknown) => { entries.splice(++at, entries.length, s); },
+    go: (n: number) => { setImmediate(() => { at = Math.max(0, at + n); for (const fn of pops) fn(); }); },
   };
   const store = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => { m.set(k, v); } }; };
   const ctx = vm.createContext({
-    window, document, localStorage: store(), sessionStorage: store(), console,
+    window, document, history, localStorage: store(), sessionStorage: store(), console,
     setTimeout: t.setTimeout, clearTimeout: t.clear, setInterval: t.setInterval, clearInterval: t.clear,
     requestAnimationFrame: (fn: () => void) => t.setTimeout(fn, 16), cancelAnimationFrame: t.clear,
     performance: { now: () => t.now },
@@ -153,7 +164,8 @@ function page(host: Record<string, Handler>, platform = 'win32', assistant?: str
   vm.runInContext(fs.readFileSync('renderer/web/mobile.js', 'utf8'), ctx, { filename: 'mobile.js' });
   const $ = (id: string) => document.getElementById(id);
   return {
-    t, $, calls,
+    t, $, calls, ctrlc, back, history,
+    phoneBack: async () => { history.go(-1); await flush(); },
     of: (ch: string) => calls.filter((c) => c.ch === ch),
     writes: () => calls.filter((c) => c.ch === 'pty:write').map((c) => c.a[0]),
     emit: async (ch: string, ...a: any[]) => { for (const fn of listeners.get(ch) || []) fn({ sender: null }, ...a); await flush(); },
@@ -186,14 +198,14 @@ test('mobile.js: the assistant tab carries the name the host gives (jarvis.json 
 // ── launching ───────────────────────────────────────────────────────────────────────────────────
 test('a shortcut launches the cockpit\'s own command in a host terminal and types it once, 500 ms later', async () => {
   const p = page(host());
-  await p.act('close-session');
+  await p.act('close-day');
   const [spawn] = p.of('pty:spawn');
-  assert.deepEqual(spawn.a[0], { cols: 100, rows: 40, cmd: "claude --name close-session '/aios:close-session'", name: 'close-session' });
+  assert.deepEqual(spawn.a[0], { cols: 100, rows: 40, cmd: "claude --name close-day '/aios:close-day'", name: 'close-day' });
   assert.equal(p.of('pty:run').length, 0, 'not before the terminal is sized');
   await p.t.advance(499);
   assert.equal(p.of('pty:run').length, 0);
   await p.t.advance(1);
-  assert.deepEqual(p.of('pty:run')[0].a[0], { id: 7, cmd: "claude --name close-session '/aios:close-session'" });
+  assert.deepEqual(p.of('pty:run')[0].a[0], { id: 7, cmd: "claude --name close-day '/aios:close-day'" });
 });
 
 test('a named session: the name becomes a handle, the task is quoted for PowerShell on Windows and for sh elsewhere', async () => {
@@ -229,27 +241,66 @@ test('a task typed on several lines, with the phone\'s curly apostrophe, still m
 
 test('a launch the host refuses to type is said, never a silent empty terminal', async () => {
   const p = page(host({ 'pty:run': () => false }));
-  await p.act('close-session');
+  await p.act('close-day');
   await p.t.advance(500);
   assert.match(p.$('m-toast').textContent, /Lancement refusé/);
 
   // control: an accepted command says nothing
   const q = page(host());
-  await q.act('close-session');
+  await q.act('close-day');
   await q.t.advance(500);
   assert.equal(q.$('m-toast').textContent, '');
 });
 
-test('a terminal held by another page is not opened a second time; a free one is taken back', async () => {
-  const held = page(host({ 'host:ptys': () => [{ id: 3, name: 'close-session', attached: true, mine: false }] }));
-  await held.act('close-session');
-  assert.equal(held.of('pty:spawn').length, 0, 'no second session under the same name');
-  assert.match(held.$('m-toast').textContent, /ouverte sur un autre appareil/);
+test('a command whose name is taken starts a new session under the next free name, never dropped', async () => {
+  for (const attached of [true, false]) {
+    const p = page(host({ 'host:ptys': () => [{ id: 3, name: 'today', attached, mine: false }, { id: 4, name: 'today-2', attached, mine: false }] }));
+    await p.act('today');
+    assert.equal(p.of('pty:spawn')[0].a[0].name, 'today-3');
+    assert.equal(p.of('pty:spawn')[0].a[0].cmd, "claude --name today-3 '/aios:today'");
+    assert.match(p.$('m-toast').textContent, /existe déjà/);
+  }
+  const r = page(host({ 'host:ptys': () => [{ id: 3, name: 'resume', attached: false, mine: false }] }));
+  await r.act('resume');
+  assert.deepEqual([r.of('pty:spawn')[0].a[0].name, r.of('pty:spawn')[0].a[0].cmd], ['resume-2', 'claude --resume']);
+});
 
-  // control: the same terminal, free → opened (the host adopts it by name)
-  const free = page(host({ 'host:ptys': () => [{ id: 3, name: 'close-session', attached: false, mine: false }] }));
-  await free.act('close-session');
-  assert.equal(free.of('pty:spawn').length, 1);
+test('« Clôturer une session » opens a real session with the command ready, and types nothing by itself', async () => {
+  const p = page(host({ 'host:ptys': () => [{ id: 3, name: 'compta', attached: false, mine: false }] }));
+  await p.act('close-session');
+  p.$('m-picker-list').children[0].click();
+  await p.t.advance(1000);
+  assert.deepEqual(p.of('pty:spawn')[0].a[0], { cols: 100, rows: 40, cmd: null, name: 'compta' });
+  assert.equal(p.$('m-send-text').value, '/aios:close-session');
+  assert.equal(p.of('pty:run').length + p.writes().length, 0);
+  assert.equal(p.$('m-picker').hidden, true);
+});
+
+test('unsent text stays with its session; the phone\'s back button closes the screen on top', async () => {
+  let id = 7;
+  const p = page(host({ 'pty:spawn': () => id++ }));
+  await p.act('today');
+  p.$('m-send-text').value = 'pour today';
+  await p.phoneBack();
+  assert.equal(p.$('m-session').hidden, true);
+  await p.act('close-day');
+  assert.equal(p.$('m-send-text').value, '');
+  p.back.click();
+  await flush();
+  assert.equal(p.history.state, null, 'the on-screen arrow leaves no history entry behind');
+});
+
+test('Ctrl-C is sent only by a second tap within 3 s', async () => {
+  const p = page(host());
+  await p.act('today');
+  p.ctrlc.click();
+  assert.equal(p.writes().length, 0);
+  await p.t.advance(3000);
+  assert.equal(p.ctrlc.textContent, 'Ctrl-C');
+  p.ctrlc.click();
+  assert.equal(p.writes().length, 0);
+  p.ctrlc.click();
+  assert.deepEqual(p.writes(), [{ id: 7, data: '\x03' }]);
 });
 
 // ── chat: finding the conversation ──────────────────────────────────────────────────────────────

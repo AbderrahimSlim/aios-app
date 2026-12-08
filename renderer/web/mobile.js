@@ -3,7 +3,8 @@
 
    Every shortcut launches exactly what the cockpit launches (renderer/app.js: ritual, runWhere's
    "new terminal", spawnNamed, pickAgent/Skill/Command) — a `claude --name <name> '<prompt>'` in a
-   host terminal — and opens it in the session screen. A host terminal held by another page (a PC's
+   host terminal — and opens it in the session screen. A name already taken gives the new session the
+   next free one (today-2), so a command is never dropped. A host terminal held by another page (a PC's
    cockpit) is not opened here: opening it would start a second session under the same name.
 
    Text from the host (notes, names, descriptions) is always set with textContent, never as markup. */
@@ -84,14 +85,14 @@
   async function launch(name, prompt) {
     await cfgReady;
     const handle = handleOf(name) || 'session';
-    await openSession(handle, cfg.claude + ' --name ' + handle + ' ' + shq(prompt));
+    return openSession(handle, (n) => cfg.claude + ' --name ' + n + ' ' + shq(prompt));
   }
 
   const ACTIONS = {
     primary: async () => { await cfgReady; return launch(cfg.primary, 'Start session'); },
-    resume: async () => { await cfgReady; return openSession('resume', cfg.claude + ' --resume'); },
+    resume: async () => { await cfgReady; return openSession('resume', () => cfg.claude + ' --resume'); },
     today: () => launch('today', '/aios:today'),
-    'close-session': () => launch('close-session', '/aios:close-session'),
+    'close-session': () => pickSessionToClose(),
     'close-day': () => launch('close-day', '/aios:close-day'),
     tasks: () => pickTask(),
     agent: () => pickAgent(),
@@ -122,6 +123,7 @@
     pickerItems = items; pickerChoose = choose;
     renderPicker('');
     $('m-picker').hidden = false;
+    syncHistory();
   }
   function renderPicker(q) {
     const list = $('m-picker-list');
@@ -155,6 +157,7 @@
       $('m-picker-searchwrap').hidden = true;
       $('m-picker-list').replaceChildren();
       $('m-picker').hidden = false;
+      syncHistory();
     }
     $('m-sheet-label').textContent = label;
     $('m-sheet-text').value = '';
@@ -168,10 +171,33 @@
     e.preventDefault();
     if (!sheetRun) return;
     const r = await sheetRun($('m-sheet-text').value.trim(), $('m-sheet-name').value.trim());
-    if (r === false) return;
-    $('m-picker').hidden = true;
+    if (r === false) return;          // not launched: what was typed stays in the sheet
+    closePicker();
   });
-  const closePicker = () => { $('m-picker').hidden = true; sheetRun = null; };
+  const closePicker = () => { $('m-picker').hidden = true; sheetRun = null; syncHistory(); };
+
+  // ── the phone's back button closes the screen on top ────────────────────────────────────────
+  /* One history entry per open overlay, its depth kept in history.state. history.go() is asynchronous:
+     nothing is pushed until its popstate has arrived. */
+  let rewinding = false;
+  const depth = () => Number(!$('m-picker').hidden) + Number(!$('m-session').hidden);
+  const histDepth = () => (history.state && history.state.m) || 0;
+  function syncHistory() {
+    if (rewinding) return;
+    const want = depth();
+    let at = histDepth();
+    if (want < at) { rewinding = true; history.go(want - at); return; }
+    while (at < want) history.pushState({ m: ++at }, '');
+  }
+  window.addEventListener('popstate', () => {
+    if (rewinding) rewinding = false;
+    else {
+      while (depth() > histDepth()) {
+        if (!$('m-session').hidden) hideSession(); else { $('m-picker').hidden = true; sheetRun = null; }
+      }
+    }
+    syncHistory();
+  });
 
   async function pickAgent() {
     const { agents } = await getLists();
@@ -202,10 +228,35 @@
     openPicker({
       title: 'Tâches pour les agents', sub: 'Depuis « Agents can handle » de la note du jour',
       items: suggestions.map((s) => ({ label: s.task, desc: s.agent ? 'agent : ' + s.agent : 'commande : ' + (s.command || ''), value: s })),
-      choose: (s) => {
+      choose: async (s) => {
+        let r;
+        if (s.agent) r = await launch(s.agent, '/aios:agent ' + s.agent + ' — ' + s.task);
+        else if (s.command) r = await launch(s.command.replace(/^\/(aios:)?/, '').split(/\s/)[0], s.command + (s.url ? ' ' + s.url : ''));
+        if (r !== false) closePicker();
+      },
+    });
+  }
+  /* /close-session closes the conversation it is typed in. The chosen session is opened with the command
+     in its send box and the operator sends it: typed blind, its Enter could answer a pending question. */
+  const CLOSE_CMD = '/aios:close-session';
+  async function pickSessionToClose() {
+    let regs, ptys;
+    try { [regs, ptys] = await Promise.all([ipc.invoke('host:sessions'), ipc.invoke('host:ptys')]); }
+    catch { toast('Hôte injoignable.'); return; }
+    const names = [...new Set(ptys.filter((p) => !p.attached || p.mine).map((p) => p.name))].reverse();
+    if (!names.length) { toast('Aucune session ouvrable ici à clôturer.'); return; }
+    openPicker({
+      title: 'Clôturer une session', sub: 'La commande est préparée, tu l’envoies',
+      items: names.map((n) => {
+        const r = regs.find((x) => x.name === n) || regs.find((x) => (x.aliases || []).includes(n));
+        return { label: n, desc: r ? (r.status === 'busy' ? 'Active' : 'Attend ta réponse') : 'Session Claude non reconnue : vérifie avant d’envoyer', value: n };
+      }),
+      choose: async (n) => {
+        if (await openSession(n, null) === false) return;
         closePicker();
-        if (s.agent) void launch(s.agent, '/aios:agent ' + s.agent + ' — ' + s.task);
-        else if (s.command) void launch(s.command.replace(/^\/(aios:)?/, '').split(/\s/)[0], s.command + (s.url ? ' ' + s.url : ''));
+        const box = $('m-send-text');
+        if (box.value.trim() && box.value !== CLOSE_CMD) toast('Un message non envoyé est déjà là : envoie-le ou efface-le d’abord.');
+        else box.value = CLOSE_CMD;
       },
     });
   }
@@ -247,12 +298,27 @@
     applyMode();
   });
 
-  function showView(v) {
+  /** The only place the session on screen changes: what is typed and not sent stays with its session. */
+  function setCurrent(v) {
+    if (v === current) return;
+    const box = $('m-send-text');
+    if (current) current.draft = box.value;
+    box.value = (v && v.draft) || '';
+    disarm();
     current = v;
+  }
+  function hideSession() {
+    $('m-session').hidden = true;
+    setCurrent(null);
+    if (tab === 'sessions') void loadSessions();
+  }
+  function showView(v) {
+    setCurrent(v);
     $('m-session-name').textContent = v.name;
     $('m-session-state').textContent = v.exited ? 'Session terminée' : 'En cours sur l’hôte';
     $('m-session-state').classList.toggle('m-live', !v.exited);
     $('m-session').hidden = false;
+    syncHistory();
     applyMode();
     scrollChat(true);
   }
@@ -261,7 +327,7 @@
     $('m-term-host').append(box);
     const chatBox = el('div', 'm-chat-box');
     $('m-chat-list').append(chatBox);
-    const v = { id: null, term: null, fit: null, box, chatBox, exited: false, name,
+    const v = { id: null, term: null, fit: null, box, chatBox, exited: false, name, draft: '',
       items: new Map(), pending: [], sid: null, watched: undefined, prompt: null, promptUsed: false, turnOpen: false,
       stream: '', adopt: '', earlier: false, chatState: 'Connexion à la conversation…', screenTimer: 0, sidTimer: 0 };
     if (window.Terminal) {
@@ -326,28 +392,48 @@
     }, { passive: true });
   }
 
-  async function openSession(name, cmd) {
-    const mine = views.get(name);
-    if (mine && !mine.exited) { showView(mine); return; }
+  const launching = new Set();    // a second tap while the first is still on its way starts nothing
+  /** Without `build`, reopens the terminal `name`. With it (name → command), starts a NEW session, under
+      the next free name when `name` is taken. Returns false when nothing was opened or launched. */
+  async function openSession(name, build) {
+    let mine = views.get(name);
+    if (!build && mine && !mine.exited) { showView(mine); return true; }
+    const key = build ? build(name) : null;
+    if (key && launching.has(key)) return false;
+    if (key) launching.add(key);
     let ptys = [];
-    try { ptys = await ipc.invoke('host:ptys'); } catch { toast('Hôte injoignable.'); return; }
-    const live = ptys.filter((p) => p.name === name).pop();
-    if (live && live.attached && !live.mine) { toast(`« ${name} » est ouverte sur un autre appareil : ferme-la là-bas pour l’ouvrir ici.`); return; }
-    if (!live && !cmd) { toast(`« ${name} » n’est plus sur l’hôte.`); void loadSessions(); return; }
+    try { ptys = await ipc.invoke('host:ptys'); } catch { toast('Hôte injoignable.'); return false; }
+    finally { launching.delete(key); }
+    let cmd = null;
+    if (build) {
+      const taken = (n) => ptys.some((p) => p.name === n) || !!(views.get(n) && !views.get(n).exited);
+      const asked = name;
+      for (let i = 2; taken(name); i++) name = asked + '-' + i;
+      if (name !== asked) toast(`« ${asked} » existe déjà : nouvelle session « ${name} ».`);
+      cmd = build(name);
+      mine = views.get(name);
+    } else {
+      const live = ptys.filter((p) => p.name === name).pop();
+      if (live && live.attached && !live.mine) { toast(`« ${name} » est ouverte sur un autre appareil : ferme-la là-bas pour l’ouvrir ici.`); return false; }
+      if (!live) { toast(`« ${name} » n’est plus sur l’hôte.`); void loadSessions(); return false; }
+    }
+    const draft = mine ? (mine === current ? $('m-send-text').value : mine.draft) : '';
     if (mine) { endChat(mine); mine.box.remove(); mine.chatBox.remove(); views.delete(name); }
     const v = makeView(name);
+    v.draft = draft;
     showView(v);
     if (mode === 'term' && v.fit) { try { v.fit.fit(); } catch { /* hidden */ } }
     const cols = (v.term && v.term.cols) || CHAT_COLS, rows = (v.term && v.term.rows) || CHAT_ROWS;
     try {
       v.id = await ipc.invoke('pty:spawn', { cols, rows, cmd, name });
-    } catch (e) { toast('Lancement refusé : ' + (e.message || e)); return; }
+    } catch (e) { v.exited = true; toast('Lancement refusé : ' + (e.message || e)); return false; }
     byId.set(v.id, v);
     /* A new terminal runs its command once sized (app.js does the same); a terminal taken back
        swallows this run on the host, so nothing is typed into the live session. */
     if (cmd) setTimeout(() => { void ipc.invoke('pty:run', { id: v.id, cmd }).then((ok) => { if (ok === false) toast('Lancement refusé : la commande n’a pas été tapée.'); }).catch(() => {}); }, 500);
     sizePty(v);
     void startChat(v);
+    return true;
   }
 
   // ── chat: following the conversation ────────────────────────────────────────────────────────
@@ -541,11 +627,14 @@
   ipc.on('pty:exit', (_e, m) => {
     const v = m && byId.get(m.id);
     if (!v) return;
+    markExited(v);
+  });
+  function markExited(v) {
     v.exited = true; v.prompt = null; v.turnOpen = false;
     endChat(v);
     if (v.term) v.term.write('\r\n\x1b[90m[session terminée]\x1b[0m\r\n');
     if (current === v) showView(v);
-  });
+  }
 
   /* The socket came back after the page was hidden (iOS drops it): the host let go of this page's terminals and chat
      watches when the old socket closed, so every write and watch from here would be refused in silence — the chat
@@ -560,12 +649,7 @@
     for (const v of [...views.values()]) {
       if (v.exited || v.id == null) continue;
       const live = ptys.find((p) => p.id === v.id);
-      if (!live) {
-        v.exited = true; v.prompt = null; v.turnOpen = false; endChat(v);
-        if (v.term) v.term.write('\r\n\x1b[90m[session terminée]\x1b[0m\r\n');
-        if (current === v) showView(v);
-        continue;
-      }
+      if (!live) { markExited(v); continue; }
       if (live.attached && !live.mine) {
         v.chatState = `« ${v.name} » a été ouverte sur un autre appareil : ferme-la là-bas puis rouvre-la ici.`;
         if (current === v) paintChat();
@@ -607,8 +691,28 @@
 
   const KEYS = { up: '\x1b[A', down: '\x1b[B', enter: '\r', esc: '\x1b', tab: '\t', ctrlc: '\x03' };
   const write = (data) => { if (current && current.id != null && !current.exited) ipc.send('pty:write', { id: current.id, data }); };
+  /* Ctrl-C can end the session: a first tap arms the key, a second within 3 s sends it. */
+  let armed = null;               // { button, label, timer }
+  function disarm() {
+    if (!armed) return;
+    clearTimeout(armed.timer);
+    armed.button.textContent = armed.label;
+    armed.button.classList.remove('m-armed');
+    armed = null;
+  }
+  function confirmed(button) {
+    if (armed && armed.button === button) { disarm(); return true; }
+    disarm();
+    armed = { button, label: button.textContent, timer: setTimeout(disarm, 3000) };
+    button.textContent = 'Confirmer Ctrl-C ?';
+    button.classList.add('m-armed');
+    return false;
+  }
   for (const b of document.querySelectorAll('[data-key]')) {
-    b.addEventListener('click', () => write(KEYS[b.dataset.key] || b.dataset.key));
+    b.addEventListener('click', () => {
+      if (b.dataset.key === 'ctrlc' && !confirmed(b)) return;
+      write(KEYS[b.dataset.key] || b.dataset.key);
+    });
   }
   $('m-send').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -618,11 +722,14 @@
     if (mode === 'chat' && current && current.prompt && current.prompt.options && current.prompt.options.length && !current.promptUsed) {
       toast('Claude attend d’abord ta réponse à sa question, au-dessus.'); return;
     }
+    const v = current;
+    if (!v || v.id == null || v.exited) { toast('Cette session ne reçoit plus : message gardé.'); return; }
     box.value = '';
-    if (mode === 'chat' && current && current.id != null && !current.exited) addPending(current, text);
-    /* Pasted then submitted, as the host's headless send does: Claude Code takes it as one message. */
+    if (mode === 'chat') addPending(v, text);
+    /* Pasted then submitted, as the host's headless send does: Claude Code takes it as one message. The
+       Enter goes to the same session, even if another one is on screen by then. */
     write('\x1b[200~' + text + '\x1b[201~');
-    setTimeout(() => write('\r'), 250);
+    setTimeout(() => { if (!v.exited) ipc.send('pty:write', { id: v.id, data: '\r' }); }, 250);
     scrollChat(true);
   });
   $('m-send-text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('m-send').requestSubmit(); } });
@@ -630,7 +737,7 @@
   for (const b of document.querySelectorAll('[data-close]')) {
     b.addEventListener('click', () => {
       if (b.dataset.close === 'picker') closePicker();
-      else { $('m-session').hidden = true; current = null; if (tab === 'sessions') void loadSessions(); }
+      else { hideSession(); syncHistory(); }
     });
   }
   window.addEventListener('resize', () => requestAnimationFrame(() => sizePty(current)));
@@ -750,4 +857,5 @@
   let start = 'jarvis';
   try { start = sessionStorage.getItem('m.tab') || 'jarvis'; } catch { /* private mode */ }
   show(TITLES[start] ? start : 'jarvis');
+  syncHistory();                  // a reload keeps history.state: drop the entries of screens now closed
 })();

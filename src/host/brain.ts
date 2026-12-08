@@ -16,7 +16,6 @@ import { execFile } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { activity, INBOX } from './scheduler';
 import { vaultCommit } from './vaultCommit';
@@ -30,8 +29,14 @@ interface Pending { clientId: string; redirectUri: string; challenge: string; st
 interface Grant { clientId: string; redirectUri: string; challenge: string; login: string; at: number; }
 interface Token { hash: string; kind: 'access' | 'refresh'; clientId: string; login: string; exp: number; }
 
+const TAILSCALE = process.platform === 'win32' ? 'C:\\Program Files\\Tailscale\\tailscale.exe' : 'tailscale';
 const ACCESS_TTL = 3600_000;
 const REFRESH_TTL = 30 * 24 * 3600_000;
+const PENDING_TTL = 10 * 60_000;
+const GRANT_TTL = 5 * 60_000;
+const MAX_CLIENTS = 50;
+const MAX_PENDING = 100;
+const MAX_GRANTS = 20;
 const sha = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
 const rand = (n = 32) => crypto.randomBytes(n).toString('base64url');
 
@@ -66,7 +71,6 @@ export class Brain {
   private readonly grants = new Map<string, Grant>();
   private readonly setupStates = new Set<string>();
   private readonly vault: string;
-  private fails: number[] = [];
 
   constructor(private readonly hostHome: string, private readonly framework: string, private readonly liveSessions: () => string[]) {
     this.cfgFile = path.join(hostHome, 'brain.json');
@@ -96,8 +100,7 @@ export class Brain {
   async ensurePublicBase(): Promise<string> {
     if (this.cfg.publicBaseUrl) return this.cfg.publicBaseUrl;
     const dns = await new Promise<string>((resolve) => {
-      const exe = process.platform === 'win32' ? 'C:\\Program Files\\Tailscale\\tailscale.exe' : 'tailscale';
-      execFile(exe, ['status', '--json'], { windowsHide: true }, (e, out) => {
+      execFile(TAILSCALE, ['status', '--json'], { windowsHide: true }, (e, out) => {
         try { resolve(String(JSON.parse(out).Self.DNSName || '').replace(/\.$/, '')); } catch { resolve(''); }
       });
     });
@@ -108,8 +111,7 @@ export class Brain {
 
   funnel(): Promise<{ ok: boolean; out: string }> {
     return new Promise((resolve) => {
-      const exe = process.platform === 'win32' ? 'C:\\Program Files\\Tailscale\\tailscale.exe' : 'tailscale';
-      execFile(exe, ['funnel', '--bg', '--https=443', `http://127.0.0.1:${this.cfg.port || 4801}`], { windowsHide: true, timeout: 20_000 }, (e, out, err) => {
+      execFile(TAILSCALE, ['funnel', '--bg', '--https=443', `http://127.0.0.1:${this.cfg.port || 4801}`], { windowsHide: true, timeout: 20_000 }, (e, out, err) => {
         const text = `${out}${err}`.trim();
         resolve({ ok: !e && !/not enabled|error/i.test(text), out: text });
       });
@@ -118,8 +120,7 @@ export class Brain {
 
   funnelStatus(): Promise<string> {
     return new Promise((resolve) => {
-      const exe = process.platform === 'win32' ? 'C:\\Program Files\\Tailscale\\tailscale.exe' : 'tailscale';
-      execFile(exe, ['funnel', 'status'], { windowsHide: true, timeout: 10_000 }, (_e, out, err) => resolve(`${out}${err}`));
+      execFile(TAILSCALE, ['funnel', 'status'], { windowsHide: true, timeout: 10_000 }, (_e, out, err) => resolve(`${out}${err}`));
     });
   }
 
@@ -175,10 +176,24 @@ export class Brain {
     return b;
   }
 
-  private throttled(): boolean {
+  /* No failure counter: every request arrives from loopback (Funnel), so a limit could only be global, and
+     anyone could then lock the operator out. Codes, tokens and nonces are 128+ random bits: unguessable. */
+  private purge(now = Date.now()): void {
+    for (const [k, p] of this.pending) if (now - p.at > PENDING_TTL) this.pending.delete(k);
+    for (const [k, g] of this.grants) if (now - g.at > GRANT_TTL) this.grants.delete(k);
+  }
+
+  /** Before a new client: drop the oldest ones that hold no live token and are not finishing a login. */
+  private evictClients(): void {
+    let excess = this.clients.length - (MAX_CLIENTS - 1);
+    if (excess <= 0) return;
     const now = Date.now();
-    this.fails = this.fails.filter((t) => now - t < 10 * 60_000);
-    return this.fails.length > 30;
+    const keep = new Set([
+      ...this.tokens.filter((t) => t.exp > now).map((t) => t.clientId),
+      ...[...this.grants.values()].map((g) => g.clientId),
+      ...[...this.pending.values()].filter((p) => p.consented).map((p) => p.clientId),
+    ]);
+    this.clients = this.clients.filter((c) => keep.has(c.id) || excess-- <= 0);
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -187,6 +202,7 @@ export class Brain {
     /* One line per request (method, path, status, client) to diagnose a connector that will not connect.
        Never the query string or headers: they carry codes and tokens. */
     const t0 = Date.now();
+    this.purge(t0);
     res.on('finish', () => console.log(`[brain] ${req.method} ${url.pathname} → ${res.statusCode} (${Date.now() - t0} ms, ${String(req.headers['user-agent'] || '?').slice(0, 40)})`));
     if (!this.configured && url.pathname !== '/') { this.json(res, 503, { error: 'aios-brain is not set up yet' }); return; }
     switch (url.pathname) {
@@ -216,7 +232,7 @@ export class Brain {
     try { m = JSON.parse(await this.body(req)); } catch { this.json(res, 400, { error: 'invalid_client_metadata' }); return; }
     const uris: string[] = Array.isArray(m.redirect_uris) ? m.redirect_uris.map(String) : [];
     if (!uris.length || !uris.every(redirectAllowed)) { this.json(res, 400, { error: 'invalid_redirect_uri', error_description: 'only Claude callbacks or loopback redirects' }); return; }
-    if (this.clients.length > 50) this.clients = this.clients.slice(-40);
+    this.evictClients();
     const c: Client = { id: `c_${rand(18)}`, name: String(m.client_name || 'client').slice(0, 80), redirectUris: uris, createdAt: Date.now() };
     this.clients.push(c);
     this.saveState();
@@ -238,6 +254,10 @@ export class Brain {
        redirects silently and the code lands in the attacker's flow. The flow cookie (SameSite=Lax) ties
        the consent POST and the GitHub callback to the browser that saw this page. */
     const rid = rand(16), nonce = rand(24);
+    if (this.pending.size >= MAX_PENDING) {
+      const all = [...this.pending];
+      this.pending.delete((all.find(([, p]) => !p.consented) || all[0])[0]);
+    }
     this.pending.set(rid, { clientId: client.id, redirectUri, challenge: String(q.get('code_challenge')), state: String(q.get('state') || ''), resource: q.get('resource') || undefined, at: Date.now(), nonce, consented: false });
     const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
     let dest = redirectUri;
@@ -272,7 +292,6 @@ export class Brain {
     try { originOk = originOk || new URL(String(req.headers.origin)).origin === new URL(this.publicUrl).origin; } catch { /* no origin */ }
     const cookie = this.flowCookie(req);
     if (!p || !originOk || !cookie || !p.nonce || cookie.length !== p.nonce.length || !crypto.timingSafeEqual(Buffer.from(cookie), Buffer.from(p.nonce))) {
-      this.fails.push(Date.now());
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Demande expirée ou venue d’un autre site : recommence depuis Claude.'); return;
     }
     if (f.get('decision') !== 'allow') {
@@ -294,12 +313,11 @@ export class Brain {
     const rid = String(url.searchParams.get('state') || '');
     const p = this.pending.get(rid);
     this.pending.delete(rid);
-    const deny = (why: string) => { this.fails.push(Date.now()); res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`Accès refusé : ${why}`); };
-    if (!p || Date.now() - p.at > 10 * 60_000) return deny('demande expirée, recommence depuis Claude');
+    const deny = (why: string) => { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`Accès refusé : ${why}`); };
+    if (!p || Date.now() - p.at > PENDING_TTL) return deny('demande expirée, recommence depuis Claude');
     /* Only the browser that consented may finish the flow. */
     const cookie = this.flowCookie(req);
     if (!p.consented || !p.nonce || cookie.length !== p.nonce.length || !crypto.timingSafeEqual(Buffer.from(cookie), Buffer.from(p.nonce))) return deny('consentement absent ou donné dans un autre navigateur');
-    if (this.throttled()) return deny('trop de tentatives');
     const tok = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'aios-host' },
       body: JSON.stringify({ client_id: this.cfg.githubClientId, client_secret: this.cfg.githubClientSecret, code: url.searchParams.get('code'), redirect_uri: `${this.publicUrl}/github/callback` }),
@@ -313,6 +331,7 @@ export class Brain {
       return deny(`le compte GitHub « ${login} » n’est pas autorisé`);
     }
     const code = rand(24);
+    if (this.grants.size >= MAX_GRANTS) this.grants.delete(this.grants.keys().next().value!);
     this.grants.set(sha(code), { clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, login, at: Date.now() });
     const r = new URL(p.redirectUri);
     r.searchParams.set('code', code);
@@ -332,12 +351,11 @@ export class Brain {
     if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
     const raw = await this.body(req);
     const f = (req.headers['content-type'] || '').includes('json') ? new URLSearchParams(Object.entries(JSON.parse(raw || '{}')).map(([k, v]) => [k, String(v)])) : new URLSearchParams(raw);
-    const bad = (error: string) => { this.fails.push(Date.now()); this.json(res, 400, { error }); };
-    if (this.throttled()) return bad('slow_down');
+    const bad = (error: string) => { this.json(res, 400, { error }); };
     if (f.get('grant_type') === 'authorization_code') {
       const g = this.grants.get(sha(String(f.get('code') || '')));
       this.grants.delete(sha(String(f.get('code') || '')));
-      if (!g || Date.now() - g.at > 5 * 60_000 || g.clientId !== f.get('client_id') || g.redirectUri !== f.get('redirect_uri')) return bad('invalid_grant');
+      if (!g || Date.now() - g.at > GRANT_TTL || g.clientId !== f.get('client_id') || g.redirectUri !== f.get('redirect_uri')) return bad('invalid_grant');
       if (!pkceOk(String(f.get('code_verifier') || ''), g.challenge)) return bad('invalid_grant');
       this.json(res, 200, this.issue(g.clientId, g.login));
       activity(this.hostHome, 'brain', `aios-brain connecté (client ${g.clientId.slice(0, 8)}, ${g.login})`);
@@ -471,5 +489,3 @@ const TOOLS = [
   { name: 'agents_status', description: "Liste les sessions d'agents AIOS vivantes sur l'hôte.", inputSchema: { type: 'object', properties: {} } },
   { name: 'agent_spawn', description: "Lance une session d'agent AIOS sur l'hôte (nom court + consigne complète). Elle travaille seule et apparaît dans l'AIOS.", inputSchema: { type: 'object', properties: { name: { type: 'string' }, task: { type: 'string' } }, required: ['name', 'task'] } },
 ];
-
-export const BRAIN_HOME = path.join(os.homedir(), '.aios', 'host');

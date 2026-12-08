@@ -68,7 +68,8 @@
   function connect() {
     const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
     ws = new WebSocket(url);
-    ws.onopen = () => { ws.send(encode({ t: 'hello', v: HOST.protocol })); };
+    /* The phone app (/m) has no panes and ignores `shell:intent`: it says so, and the host never sends it one. */
+    ws.onopen = () => { ws.send(encode({ t: 'hello', v: HOST.protocol, bus: location.pathname !== '/m' })); };
     ws.onmessage = (e) => {
       let m;
       try { m = decode(e.data); } catch { return; }

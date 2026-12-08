@@ -125,8 +125,9 @@ button { font: inherit; }
 .m-picker-list { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 16px 16px; display: flex; flex-direction: column; gap: 6px; }
 .m-pick-group { margin: 12px 4px 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; color: var(--muted); }
 .m-pick {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 56px; padding: 10px 14px; width: 100%; text-align: left;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 56px; padding: 10px 14px 12px; width: 100%; text-align: left;
   background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; color: var(--ink); cursor: pointer;
+  flex: none;   /* a long list must scroll, not squeeze its cards and cut the description */
 }
 .m-pick.on { background: #12355C; border-color: var(--accent); }
 .m-pick-name { font-size: 15px; font-weight: 600; }
@@ -201,6 +202,7 @@ button { font: inherit; }
   background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 14px; font-weight: 600;
 }
 .m-keys .m-key-danger { color: var(--danger); }
+.m-keys .m-key-danger.m-armed { background: var(--danger); border-color: var(--danger); color: var(--chat-on-accent); }
 .m-send { display: flex; align-items: flex-end; gap: 8px; padding: 6px 12px max(10px, env(safe-area-inset-bottom)); }
 .m-send-field { flex: 1; display: flex; }
 /* 16px: iOS zooms the page into any smaller text field it focuses. */

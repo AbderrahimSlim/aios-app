@@ -3,7 +3,10 @@
    with the same surface (pid, onData, onExit, write, resize, kill), so main.ts is unchanged.
 
    On connect the supervisor lists the ptys that survived a host restart (with what they printed in
-   the meantime); the gateway offers them back to clients by name (gateway.ts, PtyRouter). */
+   the meantime); the gateway offers them back to clients by name (gateway.ts, PtyRouter).
+
+   A lost connection fails the spawns still waiting, then reconnects (starting a supervisor if needed),
+   a bounded number of times. Ptys are kept only if the same supervisor process answers. */
 import { spawn as spawnProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
@@ -55,7 +58,26 @@ export class ProxyPty {
   resume(): void { /* flow control not used by the App */ }
 }
 
+export interface BridgeOptions {
+  address?: string;
+  token?: () => string;
+  startSupervisor?: () => void;
+  retryDelayMs?: number;
+}
+
+/** Reconnections allowed per window, so a supervisor that keeps dying is not restarted forever. */
+const MAX_RETRIES = 5;
+const RETRY_WINDOW_MS = 10 * 60 * 1000;
+
+function startSupervisorProcess(): void {
+  const entry = path.join(__dirname, 'supervisor.js');
+  spawnProcess(process.execPath, [entry], { detached: true, stdio: 'ignore', windowsHide: true, cwd: HOST_HOME, env: process.env }).unref();
+}
+
 export class PtyBridge {
+  private supervisor = 0;
+  private reconnecting = false;
+  private retries: number[] = [];
   private sock: net.Socket | null = null;
   private readonly bySid = new Map<number, ProxyPty>();
   private readonly byReq = new Map<number, ProxyPty>();
@@ -65,18 +87,18 @@ export class PtyBridge {
   /** Ptys that outlived the previous host, each already wrapped. */
   orphans: Array<{ pty: ProxyPty; rec: SupPty }> = [];
 
+  constructor(private readonly o: BridgeOptions = {}) {}
+
   send(m: Record<string, unknown>): void {
     if (this.sock && !this.sock.destroyed) this.sock.write(JSON.stringify(m) + '\n');
   }
 
   /** Connect, starting the supervisor if it is not running. Resolves once the supervisor has listed its ptys. */
   async connect(): Promise<void> {
-    const token = readOrCreateToken();
+    const token = (this.o.token || readOrCreateToken)();
     let sock = await this.tryConnect();
     if (!sock) {
-      const entry = path.join(__dirname, 'supervisor.js');
-      const child = spawnProcess(process.execPath, [entry], { detached: true, stdio: 'ignore', windowsHide: true, cwd: HOST_HOME, env: process.env });
-      child.unref();
+      (this.o.startSupervisor || startSupervisorProcess)();
       for (let i = 0; i < 50 && !sock; i++) { await new Promise((r) => setTimeout(r, 100)); sock = await this.tryConnect(); }
       if (!sock) throw new Error('session supervisor did not start');
     }
@@ -84,7 +106,9 @@ export class PtyBridge {
     sock.setEncoding('utf8');
     let buf = '';
     let welcomed: () => void = () => undefined;
-    const welcome = new Promise<void>((r) => { welcomed = r; });
+    let failed: (e: Error) => void = () => undefined;
+    let ready = false;
+    const welcome = new Promise<void>((res, rej) => { welcomed = () => { ready = true; res(); }; failed = rej; });
     sock.on('data', (chunk: string) => {
       buf += chunk;
       let i: number;
@@ -97,20 +121,50 @@ export class PtyBridge {
       }
     });
     sock.on('close', () => {
-      /* The supervisor is gone, and every pty with it. */
-      this.sock = null;
-      for (const p of this.bySid.values()) p.emitExit(1);
-      this.bySid.clear();
+      if (this.sock === sock) this.sock = null;
+      this.failPending();
+      if (!ready) { failed(new Error('session supervisor closed the connection')); return; }
       console.error('[host] session supervisor connection lost');
+      void this.reconnect();
     });
     sock.on('error', () => undefined);
     this.send({ op: 'hello', token });
-    await welcome;
+    const timer = setTimeout(() => sock.destroy(), 10_000);
+    try { await welcome; } finally { clearTimeout(timer); }
+  }
+
+  private failPending(): void {
+    const waiting = [...this.byReq.values()];
+    this.byReq.clear();
+    for (const p of waiting) p.emitExit(1);
+  }
+
+  private dropAll(): void {
+    const all = [...this.bySid.values()];
+    this.bySid.clear();
+    for (const p of all) p.emitExit(1);
+  }
+
+  private async reconnect(): Promise<void> {
+    if (this.reconnecting) return;
+    this.reconnecting = true;
+    try {
+      for (;;) {
+        this.retries = this.retries.filter((t) => Date.now() - t < RETRY_WINDOW_MS);
+        if (this.retries.length >= MAX_RETRIES) break;
+        this.retries.push(Date.now());
+        await new Promise((r) => setTimeout(r, this.o.retryDelayMs ?? 1000));
+        try { await this.connect(); console.log('[host] session supervisor reconnected'); return; }
+        catch (e) { console.error('[host] session supervisor reconnect failed:', e); }
+      }
+      console.error('[host] session supervisor: giving up for now; the next terminal will try again');
+      this.dropAll();
+    } finally { this.reconnecting = false; }
   }
 
   private tryConnect(): Promise<net.Socket | null> {
     return new Promise((resolve) => {
-      const s = net.connect(supervisorAddress());
+      const s = net.connect(this.o.address || supervisorAddress());
       s.once('connect', () => resolve(s));
       s.once('error', () => resolve(null));
     });
@@ -118,8 +172,19 @@ export class PtyBridge {
 
   private onMessage(m: Record<string, unknown>, welcomed: () => void): void {
     switch (m.op) {
-      case 'welcome':
-        for (const rec of (m.ptys as SupPty[]) || []) {
+      case 'welcome': {
+        const list = (m.ptys as SupPty[]) || [];
+        const previous = this.supervisor;
+        this.supervisor = Number(m.pid) || 0;
+        if (previous) {
+          /* A reconnection. Another process: every pty died with the old one. The same one: only
+             those it no longer lists have exited. */
+          if (previous !== this.supervisor) this.dropAll();
+          else for (const [sid, p] of this.bySid) if (!list.some((r) => r.sid === sid)) { this.bySid.delete(sid); p.emitExit(1); }
+          welcomed();
+          return;
+        }
+        for (const rec of list) {
           const p = new ProxyPty(this, String(rec.meta?.file || 'shell'), rec.cols, rec.rows);
           p.bind(rec.sid, rec.pid);
           this.bySid.set(rec.sid, p);
@@ -127,6 +192,7 @@ export class PtyBridge {
         }
         welcomed();
         return;
+      }
       case 'spawned': {
         const p = this.byReq.get(Number(m.req));
         this.byReq.delete(Number(m.req));
@@ -157,9 +223,14 @@ export class PtyBridge {
       spawn: (file, args, opts) => {
         const p = new ProxyPty(this, file, Number(opts?.cols) || 80, Number(opts?.rows) || 24);
         const req = this.nextReq++;
-        this.byReq.set(req, p);
         const meta = { ...this.nextMeta, file };
         this.nextMeta = {};
+        if (!this.sock || this.sock.destroyed) {
+          setImmediate(() => p.emitExit(1));     // after the caller has subscribed
+          void this.reconnect();
+          return p;
+        }
+        this.byReq.set(req, p);
         this.send({ op: 'spawn', req, file, args: Array.isArray(args) ? args : [args], opts, meta });
         return p;
       },

@@ -33,6 +33,28 @@ test('guard: wrappers and long flags do not hide a recursive delete (review find
   assert.equal(shellVerdict('powershell -c "Get-ChildItem"', roots), null);
 });
 
+test('guard: a recursive delete whose target cannot be known is refused', () => {
+  const refused = (cmd: string) => assert.match(String(shellVerdict(cmd, roots)), /recursive delete/, cmd);
+  refused('rm -rf $HOME');
+  refused('rm -rf "${HOME}/x"');
+  refused('Remove-Item -Recurse $env:USERPROFILE\\Documents');
+  refused('cmd /c rd /s /q %USERPROFILE%');
+  refused('rm -rf ~root');
+  refused('rm -rf build/$(echo ../..)');
+  refused('rm -rf build `echo /`');
+  refused('Remove-Item -Recurse build (Get-Item C:\\)');
+  refused('Remove-Item -Recurse -Path:$HOME build');
+  for (const cd of ['cd /', 'pushd /', 'Set-Location /', 'sl /', 'chdir /', 'command cd /']) refused(`${cd}; rm -rf data`);
+  refused('cd / && bash -c "rm -rf data"');
+  refused('bash -c "cd / && rm -rf data"');
+  refused('if true; then cd /; fi; rm -rf data');
+  const inRoot = path.join(root, 'build');
+  assert.equal(shellVerdict(`cd /; rm -rf "${inRoot}"`, roots), null, 'an absolute path inside stays allowed');
+  assert.equal(shellVerdict('rm -rf data', [process.cwd()]), null, 'relative without cd stays allowed');
+  assert.equal(shellVerdict(`(rm -rf "${inRoot}")`, roots), null);
+  assert.equal(shellVerdict('cd sub && echo $HOME', roots), null, 'only deletes are concerned');
+});
+
 test('guard: dangerous tools, force-push, download-to-shell, secrets', () => {
   assert.match(String(shellVerdict('git push --force origin main', roots)), /force/);
   assert.equal(shellVerdict('git push origin main', roots), null);

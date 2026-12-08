@@ -8,7 +8,8 @@
    - Writes (Write/Edit/NotebookEdit) only inside the allowed roots.
    - Shell commands are parsed into words, not matched as substrings: recursive deletes outside the
      roots (or of a root itself), force-push, disk/registry/shutdown tools, piping a download into a
-     shell, and reading secrets are refused.
+     shell, and reading secrets are refused. A recursive delete whose target cannot be known from the
+     text (variable, substitution, relative path after a `cd`) is refused too.
    - TAINT WINDOW (from jarvis-fr): for 5 minutes after the session read outside content (a web page,
      a search, an e-mail or chat MCP), shell commands and PC-node actions are refused, so a prompt
      injected in that content cannot act on the machine.
@@ -56,13 +57,16 @@ export function isRoot(p: string, roots: string[]): boolean {
 /** Shell words, respecting quotes. Good enough to find the commands and their arguments. */
 export function words(cmd: string): string[][] {
   const out: string[][] = [[]];
-  let cur = '', q: string | null = null;
+  let cur = '', q: string | null = null, tick = false;
   const push = () => { if (cur) { out[out.length - 1].push(cur); cur = ''; } };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (q) { if (c === q) q = null; else cur += c; continue; }
     if (c === '"' || c === "'") { q = c; continue; }
     if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')' || c === '`' || c === '$' && cmd[i + 1] === '(') {
+      /* What a substitution or sub-expression yields is unknown: leave a `$` in the outer command's words,
+         so `rm -rf build/$(x)` is not read as `rm -rf build/`. */
+      if (c === '$' || c === '`' && (tick = !tick) || c === '(' && (cur !== '' || out[out.length - 1].some((x) => x !== '|PIPE|'))) cur += '$';
       push();
       if (out[out.length - 1].length) out.push([]);
       if (c === '|') out[out.length - 1].push('|PIPE|');
@@ -76,7 +80,7 @@ export function words(cmd: string): string[][] {
 }
 
 /* Commands that run another command: the guard judges the command inside, not the wrapper. */
-const PASS_THROUGH = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'command', 'exec', 'xargs', 'nice', 'timeout', 'start-process', 'start', 'call', 'runas']);
+const PASS_THROUGH = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'command', 'builtin', 'exec', 'xargs', 'nice', 'timeout', 'start-process', 'start', 'call', 'runas']);
 const SHELLS = new Set(['cmd', 'powershell', 'pwsh', 'bash', 'sh', 'zsh', 'dash', 'wsl']);
 
 /** The command a wrapper runs: `sudo rm …` → `rm …`; `cmd /c rd …` and `powershell -c "…"` → their inner text. */
@@ -103,16 +107,38 @@ export function unwrap(w: string[]): { words?: string[]; inner?: string } {
   return { words: w.slice(i) };
 }
 
-/** Why a shell command is refused, or null. */
-export function shellVerdict(cmd: string, roots: string[], depth = 0): string | null {
+const CHANGES_DIR = /^(cd|chdir|pushd|popd|sl|set-location|push-location|pop-location)(\.\.)?$/;
+/* Text the shell rewrites before the command sees it: $VAR, $(…), backticks, %VAR%, !VAR!, ~user. */
+const UNRESOLVED = /[$`]|%[^%]+%|![^!]+!|^~[^\\/]/;
+
+/** The words of one segment without the shell keywords and braces that precede its command. */
+function commandOf(seg: string[]): string[] {
+  const w = seg.filter((x) => x !== '|PIPE|');
+  while (w.length && /^(\{+|\}+|then|do|else|elif|if|while|!)$/i.test(w[0])) w.shift();
+  if (w.length) w[0] = w[0].replace(/^\{+/, '');
+  return w;
+}
+
+/** A path that means the same whatever the current directory is. */
+function fixedPath(p: string): boolean {
+  if (/^~($|[\\/])/.test(p)) return true;
+  return process.platform === 'win32' ? /^([a-z]:[\\/]|\\\\)/i.test(p) : path.isAbsolute(p);
+}
+
+/** Why a shell command is refused, or null. `moved`: an outer command line already changed directory. */
+export function shellVerdict(cmd: string, roots: string[], depth = 0, moved = false): string | null {
   if (depth > 3) return 'too many nested shells';
   if (cmd.includes('ENCODED_COMMAND_REFUSED')) return 'encoded PowerShell commands are not allowed';
   const segs = words(cmd);
+  const changedDir = moved || segs.some((s) => {
+    const first = unwrap(commandOf(s)).words?.[0];
+    return !!first && CHANGES_DIR.test(path.basename(first).toLowerCase());
+  });
   for (let k = 0; k < segs.length; k++) {
-    const raw = segs[k].filter((x) => x !== '|PIPE|');
+    const raw = commandOf(segs[k]);
     if (!raw.length) continue;
     const u = unwrap(raw);
-    if (u.inner !== undefined) { const v = shellVerdict(u.inner, roots, depth + 1); if (v) return v; continue; }
+    if (u.inner !== undefined) { const v = shellVerdict(u.inner, roots, depth + 1, changedDir); if (v) return v; continue; }
     const w = u.words || raw;
     if (!w.length) continue;
     const exe = path.basename(w[0]).toLowerCase().replace(/\.exe$/, '');
@@ -125,8 +151,14 @@ export function shellVerdict(cmd: string, roots: string[], depth = 0): string | 
     if (['stop-computer', 'restart-computer', 'format-volume', 'clear-disk', 'remove-partition'].includes(exe)) return `${w[0]} is not allowed`;
     const recursive = /(^|\s)-(\w*r\w*|recurse)\b/i.test(flags) || /(^|\s)--recursive\b/i.test(flags) || /(^|\s)\/s\b/i.test(args.join(' '));
     if ((exe === 'rm' || exe === 'remove-item' || exe === 'ri' || exe === 'rd' || exe === 'rmdir' || exe === 'del' || exe === 'erase') && (recursive || exe === 'rd' || exe === 'rmdir')) {
-      if (!paths.length) return 'recursive delete without a path';
-      for (const p of paths) if (/[*?]/.test(p) && isRoot(path.dirname(p), roots) || isRoot(p, roots) || !inside(p, roots)) return `recursive delete outside the allowed folders: ${p}`;
+      /* PowerShell's -Path:value form hides the path inside a flag. */
+      const targets = [...paths, ...args.flatMap((a) => /^-(?:path|literalpath|lp):(.+)$/i.exec(a)?.[1] ?? [])];
+      if (!targets.length) return 'recursive delete without a path';
+      for (const p of targets) {
+        if (UNRESOLVED.test(p)) return `recursive delete of a path that cannot be checked (variable or substitution): ${p}`;
+        if (changedDir && !fixedPath(p)) return `recursive delete of a relative path after a directory change: ${p}`;
+      }
+      for (const p of targets) if (/[*?]/.test(p) && isRoot(path.dirname(p), roots) || isRoot(p, roots) || !inside(p, roots)) return `recursive delete outside the allowed folders: ${p}`;
     }
     if (exe === 'git' && args[0] === 'push' && /(^|\s)(-f|--force|--force-with-lease|--mirror|--delete)\b/.test(' ' + args.join(' '))) return 'force-push or remote delete';
     if (exe === 'git' && args[0] === 'clean' && /-\w*f/.test(flags)) return 'git clean -f';

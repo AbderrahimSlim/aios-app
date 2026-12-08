@@ -252,9 +252,11 @@ export class Distiller {
     const fd = fs.openSync(file, 'r');
     const buf = Buffer.alloc(size - from);
     fs.readSync(fd, buf, 0, buf.length, from);
+    const before = Buffer.alloc(1);
+    if (from > 0) fs.readSync(fd, before, 0, 1, from - 1);
     fs.closeSync(fd);
     let raw = buf.toString('utf8');
-    if (from > 0) raw = raw.slice(raw.indexOf('\n') + 1);            // start on a whole line
+    if (from > 0 && before[0] !== 0x0a) raw = raw.slice(raw.indexOf('\n') + 1);   // cut mid-line: start on a whole one
     const done = () => { this.cp[file] = size; this.save(); };
     const label = this.sessionName(raw) || path.basename(file, '.jsonl').slice(0, 8);
     if (isRitual(this.sessionName(raw), raw)) { done(); activity(this.o.hostHome, 'memory', `session « ${label} » : rituel, rien à distiller`); return 0; }

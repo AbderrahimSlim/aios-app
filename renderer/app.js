@@ -5279,6 +5279,7 @@ function closePane(id) {
   if (!p) return;
   if (p.flushSave) p.flushSave();   // a note's waiting autosave is saved, not dropped, when its tab closes (#159)
   if (p.unwatch) p.unwatch();   // #177: its file is no longer watched
+  if (p.path === '::skills') localStorage.setItem(SKILLS_CLOSED_KEY, '1');   // closed stays closed at the next start
   const z = zoneOf(p);
   if (p.ro) { try { p.ro.disconnect(); } catch { /* already gone */ } }
   if (p.gl) { try { p.gl.dispose(); } catch { /* already gone */ } }
@@ -9171,7 +9172,9 @@ function openHomeTab() {
    The grouping is the operator's own file (skills/custom/_themes.<locale>.json, read by main's skillThemes);
    a skill it does not list still shows, under "Other skills", so a new skill is never invisible here.
    A card opens the skill's SKILL.md. "inactive" = Claude Code will not load it (no link in ~/.claude/skills). */
+const SKILLS_CLOSED_KEY = 'aios.skillsTabClosed';
 function openSkillsTab(opts) {
+  localStorage.removeItem(SKILLS_CLOSED_KEY);   // asked for (Help menu): it comes back at the next starts too
   openToolTab('::skills', t('skills.title'), async (body) => {
     const wrap = el('div', 'tool skills');
     body.appendChild(wrap);
@@ -16661,8 +16664,10 @@ void initLocale().then(async () => {
   applyStaticI18n();       // re-resolve static HTML now that the real locale is loaded
   mountExplorerRefresh();  // …and re-assert the button, which an innerHTML wipe would have taken
   openHomeTab();
-  openSkillsTab();   // the tab right after Home…
-  openHomeTab();     // …while Home stays the one in front
+  if (localStorage.getItem(SKILLS_CLOSED_KEY) !== '1') {
+    openSkillsTab();   // the tab right after Home…
+    openHomeTab();     // …while Home stays the one in front
+  }
   pulse.send({ type: 'ready' });
   void refreshHealth();    // the Health card runs its first doctor pass at boot…
   setInterval(() => void refreshHealth(), 5 * 60 * 1000); // …then re-checks quietly

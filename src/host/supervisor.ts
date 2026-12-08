@@ -71,7 +71,6 @@ function main(): void {
       case 'write': if (e) e.p.write(String(m.data)); return;
       case 'resize': if (e) { try { e.p.resize(Number(m.cols), Number(m.rows)); e.rec.cols = Number(m.cols); e.rec.rows = Number(m.rows); } catch { /* exited */ } } return;
       case 'kill': if (e) { try { e.p.kill(m.signal ? String(m.signal) : undefined); } catch { /* gone */ } } return;
-      case 'clearTail': if (e) e.rec.tail = ''; return;
       default: sock.destroy();
     }
   };

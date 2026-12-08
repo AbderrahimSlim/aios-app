@@ -36,3 +36,5 @@
 #jarvis-panel footer button { height: 36px; min-width: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); cursor: pointer; }
 #jarvis-mic.on { background: var(--accent); color: var(--chat-on-accent, var(--surface)); border-color: var(--accent); }
 #jarvis-panel .jv-opts { display: flex; gap: 10px; padding: 0 12px 8px; font-size: 12px; opacity: .8; }
+.jv-unavailable { font-size: 14px; }
+#jarvis-panel :disabled { opacity: .4; cursor: not-allowed; }

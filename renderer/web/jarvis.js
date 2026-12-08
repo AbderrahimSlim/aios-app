@@ -70,6 +70,9 @@
   });
   stopBtn.addEventListener('click', () => { stopAudio(); void ipc.invoke('jarvis:interrupt'); });
 
+  /* A host without Jarvis (or a dropped socket) must not become an unhandled page error. */
+  const setMachine = (m) => { ipc.invoke('jarvis:setMachine', m).catch(() => {}); };
+
   /* Which PC this page runs on: node actions (volume, apps…) go to it when the operator speaks from here. */
   async function refreshMachines() {
     let list = [];
@@ -80,9 +83,9 @@
     const names = new Set(list.map((n) => n.machine));
     if (saved) names.add(saved);
     for (const m of names) { const o = el('option', { value: m }, m + (list.some((n) => n.machine === m) ? '' : ' (hors ligne)')); if (m === saved) o.selected = true; machineSel.append(o); }
-    void ipc.invoke('jarvis:setMachine', saved);
+    setMachine(saved);
   }
-  machineSel.addEventListener('change', () => { localStorage.setItem('jarvis.machine', machineSel.value); void ipc.invoke('jarvis:setMachine', machineSel.value); });
+  machineSel.addEventListener('change', () => { localStorage.setItem('jarvis.machine', machineSel.value); setMachine(machineSel.value); });
   void refreshMachines();
 
   // ── audio out ───────────────────────────────────────────────────────────────────────────────
@@ -190,6 +193,23 @@
   window.addEventListener('beforeunload', markSeen);
   setInterval(() => { if (document.visibilityState === 'visible') markSeen(); }, 60_000);
 
+  /* No Jarvis on this host: say so in the panel and take the controls away. */
+  function setUnavailable() {
+    stopMic();
+    for (const c of [input, mic, stopBtn, machineSel, echoBox, panel.querySelector('header button')]) c.disabled = true;
+    input.placeholder = `${NAME} indisponible`;
+    orb.title = `${NAME} indisponible sur cet hôte`;
+    orb.style.opacity = '.4';
+    add('jv-error jv-unavailable', `${NAME} n’est pas disponible sur cet hôte (désactivé ou non démarré). Redémarre l’hôte avec ${NAME} activé, puis recharge la page.`);
+  }
+
+  /* The host dropped what the old socket held: the recognition stream and this page's machine. */
+  ipc.on('host:reconnected', () => {
+    if (input.disabled) return;
+    setMachine(localStorage.getItem('jarvis.machine') || '');
+    if (micOn && micCtx) ipc.send('jarvis:micStart');
+  });
+
   ipc.invoke('jarvis:state', lastSeen && Date.now() - lastSeen > 30 * 60_000 ? lastSeen : 0).then((s) => {
     state = s;
     for (const h of s.history || []) add(h.role === 'user' ? 'jv-user' : h.role === 'jarvis' ? 'jv-jarvis' : h.role === 'tool' ? 'jv-tool done' : 'jv-error', h.text);
@@ -204,5 +224,5 @@
       if (s.tts === 'browser' && localStorage.getItem('jarvis.speakAway') !== '0') { try { speakText(said, s.language); } catch { /* autoplay */ } }
     }
     markSeen();
-  }).catch(() => { orb.title = `${NAME} indisponible sur cet hôte`; orb.style.opacity = '.4'; });
+  }).catch((e) => { if (String(e && e.message).includes('No handler registered')) setUnavailable(); });
 })();

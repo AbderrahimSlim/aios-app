@@ -53,6 +53,7 @@ export function startJarvis(opts: { hostHome: string; framework: string; broadca
   /* Which machine each page runs on (chosen in the Jarvis panel): node calls go to the active one. */
   const machineOf = new Map<FakeWebContents, string>();
 
+  const tracked = new WeakSet<FakeWebContents>();   // one 'destroyed' listener per page, not one per change
   const note = (e: Entry) => { history.push(e); if (history.length > 200) history.shift(); };
   const toAll = (ev: Record<string, unknown>) => opts.broadcast('jarvis:event', [ev]);
   const toActive = (ch: string, payload: unknown) => { if (active && !active.isDestroyed()) active.send(ch, payload); };
@@ -115,7 +116,7 @@ export function startJarvis(opts: { hostHome: string; framework: string; broadca
   ipcMain.handle('jarvis:setMachine', (e: { sender: FakeWebContents }, machine: string) => {
     const m = String(machine || '').slice(0, 64);
     if (m) machineOf.set(e.sender, m); else machineOf.delete(e.sender);
-    e.sender.once('destroyed', () => machineOf.delete(e.sender));
+    if (!tracked.has(e.sender)) { tracked.add(e.sender); e.sender.once('destroyed', () => machineOf.delete(e.sender)); }
     return true;
   });
   ipcMain.handle('jarvis:nodes', () => (opts.listNodes ? opts.listNodes() : []));

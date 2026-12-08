@@ -14,7 +14,8 @@ test('a routine is "ok" only once its session has really started', () => {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'essai-demarrage.md'), '---\nschedule: "0 18 * * 0"\n---\nFais le travail.\n');
   let started = false;
-  const s = new Scheduler({ framework: root, hostHome: root, isLive: () => false, liveCount: () => 0, sessionStarted: () => started });
+  const row = { name: 'routine-essai-demarrage', aliases: [], status: 'busy' as const, folder: '', updatedAt: 0, kind: '', entrypoint: '', sessionId: '' };
+  const s = new Scheduler({ framework: root, hostHome: root, terminals: () => [], sessions: () => (started ? [row] : []), closeTerminals: () => undefined });
   const state = () => JSON.parse(fs.readFileSync(path.join(os.homedir(), '.aios', 'health', 'routine-essai-demarrage.json'), 'utf8')).state;
   const at = (min: number) => new Date(2026, 11, 6, 18, min);   // a Sunday
   s.tick(at(0));

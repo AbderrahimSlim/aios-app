@@ -45,7 +45,9 @@ export interface GatewayOptions { port: number; bind: string; home: string; plat
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-interface Client { ws: WebSocket; deviceId: string; wc: FakeWebContents; inflight: number; }
+interface Client { ws: WebSocket; deviceId: string; wc: FakeWebContents; inflight: number;
+  /** Declared at hello: this page opens/drives panes on a bus request. False until it has said hello. */
+  bus: boolean; }
 
 /* SESSIONS OUTLIVE THEIR CLIENT (RFC §5.1, §8 "client disconnects mid-session").
    Every pty is spawned with this router as its `e.sender`, so its output never depends on a socket.
@@ -178,7 +180,7 @@ export class Gateway {
   readonly nodes = new NodeBroker();
   /** Token of the loopback-only /internal API (file readable by the operator only). */
   readonly internalToken: string;
-  /** The client that acted last: the one a bus request opens its pane in (never every client). */
+  /** The bus-capable client that acted last: the one a bus request opens its pane in (never every client). */
   private active: Client | null = null;
 
   constructor(private readonly opts: GatewayOptions, private readonly bridge: PtyBridge) {
@@ -194,12 +196,14 @@ export class Gateway {
     })();
     this.devices = new DeviceStore(opts.home);
     const toAll = (ch: string, a: unknown[]) => { for (const c of this.clients) this.emit(c, ch, a); };
-    /* Bus requests (open / send to / close a session) go to ONE client, or are fulfilled here when no
-       page is open: a spawn must never open once per browser, nor wait for someone to open one. */
+    /* Bus requests (open / send to / close a session) go to ONE client that handles them, or are fulfilled
+       here when no such page is open: a spawn must never open once per browser, nor wait for someone to
+       open one. The phone app ignores them, so it is never picked. */
     setBroadcast((ch, a) => {
       const p = a[0] as { kind?: string } | undefined;
       if (ch === 'shell:intent' && p && BUS_KINDS.has(String(p.kind))) {
-        const c = this.active && this.clients.has(this.active) ? this.active : [...this.clients].pop();
+        const able = [...this.clients].filter((x) => x.bus && x.ws.readyState === WebSocket.OPEN);
+        const c = this.active && able.includes(this.active) ? this.active : able.pop();
         if (c) this.emit(c, ch, a); else this.headless(p as Record<string, unknown>);
         return;
       }
@@ -230,30 +234,47 @@ export class Gateway {
   }
 
   start(): Promise<void> {
-    this.server = http.createServer((req, res) => { void this.http(req, res); });
+    /* Nothing a request carries may take the host down: whatever http() throws is answered as an error. */
+    this.server = http.createServer((req, res) => {
+      this.http(req, res).catch((e) => {
+        console.error('[host] request failed:', e);
+        try {
+          if (res.headersSent) res.destroy();
+          else { res.writeHead(500); res.end(); }
+        } catch { res.destroy(); }
+      });
+    });
     const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxFrameBytes });
     const nodeWss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
     this.server.on('upgrade', (req, socket, head) => {
-      /* A NODE (jarvis-node on a PC): bearer credential of a device paired with the role `node`, and no
-         Origin at all — a browser always sends one, so no web page can pose as a node. */
-      if (req.url === '/node') {
-        const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''))?.[1];
-        const node = this.devices.verify(bearer);
-        if (!node || node.role !== 'node' || req.headers.origin) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
-        nodeWss.handleUpgrade(req, socket, head, (ws) => { this.devices.touch(node.id); this.nodes.attach(ws, node.id, node.name); });
-        return;
-      }
-      const found = this.devices.verify(parseCookies(req.headers.cookie)[COOKIE]);
-      const device = found && found.role !== 'node' ? found : null;
-      const origin = String(req.headers.origin || '');
-      let originHost = '';
-      try { originHost = new URL(origin).host; } catch { /* no or bad origin */ }
-      if (!device || req.url !== '/ws' || !originHost || originHost !== req.headers.host) {
-        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      /* A client that resets before the handshake ends must not raise an unhandled 'error'. */
+      socket.on('error', () => socket.destroy());
+      try {
+        /* A NODE (jarvis-node on a PC): bearer credential of a device paired with the role `node`, and no
+           Origin at all — a browser always sends one, so no web page can pose as a node. */
+        if (req.url === '/node') {
+          const bearer = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''))?.[1];
+          const node = this.devices.verify(bearer);
+          if (!node || node.role !== 'node' || req.headers.origin) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
+          nodeWss.handleUpgrade(req, socket, head, (ws) => { ws.on('error', () => ws.terminate()); this.devices.touch(node.id); this.nodes.attach(ws, node.id, node.name); });
+          return;
+        }
+        const found = this.devices.verify(parseCookies(req.headers.cookie)[COOKIE]);
+        const device = found && found.role !== 'node' ? found : null;
+        const origin = String(req.headers.origin || '');
+        let originHost = '';
+        try { originHost = new URL(origin).host; } catch { /* no or bad origin */ }
+        if (!device || req.url !== '/ws' || !originHost || originHost !== req.headers.host) {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws, device.id));
+      } catch (e) {
+        console.error('[host] upgrade failed:', e);
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
         socket.destroy();
-        return;
       }
-      wss.handleUpgrade(req, socket, head, (ws) => this.connect(ws, device.id));
     });
     /* A revoke from the CLI edits devices.json; close that device's sockets promptly (RFC §7). */
     setInterval(() => {
@@ -269,21 +290,26 @@ export class Gateway {
 
   private connect(ws: WebSocket, deviceId: string): void {
     const c: Client = {
-      ws, deviceId, inflight: 0,
+      ws, deviceId, inflight: 0, bus: false,
       /* This connection's own "window contents": a handler's e.sender.send() answers this client only,
          and its file watches end when the socket does. */
       wc: new FakeWebContents(false, (ch, a) => this.emit(c, ch, a)),
     };
     this.clients.add(c);
     this.devices.touch(deviceId);
+    /* A bad or oversized frame raises 'error' on the socket; unhandled, it would end the process. */
+    ws.on('error', () => ws.terminate());
     ws.on('message', (data, isBinary) => {
-      this.active = c;
+      if (c.bus) this.active = c;
       if (isBinary) { ws.close(1003, 'text only'); return; }
       let m;
       try { m = asClientMsg(decode(data.toString())); } catch { m = null; }
       if (!m) { ws.close(1008, 'bad message'); return; }
       if (m.t === 'hello') {
         if (m.v !== PROTOCOL_VERSION) { this.out(c, { t: 'bye', reason: `protocol ${m.v} != host ${PROTOCOL_VERSION}: reload the page` }); ws.close(4002, 'version'); return; }
+        /* A page that says nothing is a cockpit (the behaviour before the field existed). */
+        c.bus = m.bus !== false;
+        if (c.bus) this.active = c;
         this.out(c, { t: 'welcome', v: PROTOCOL_VERSION, epoch: this.epoch, platform: this.opts.platform, version: this.opts.version });
         return;
       }
@@ -414,7 +440,8 @@ export class Gateway {
   }
 
   private async http(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const url = new URL(req.url || '/', 'http://host');
+    let url: URL;
+    try { url = new URL(req.url || '/', 'http://host'); } catch { res.writeHead(400); res.end(); return; }
     const secure = !isLoopbackHost(req.headers.host);
     const headers = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' };
 
@@ -539,11 +566,7 @@ export class Gateway {
       if (MODULE_ALLOW.some((p) => rel.startsWith(p))) file = under(path.join(APP_ROOT, 'node_modules'), rel);
     }
     if (!file) { res.writeHead(404, headers); res.end(); return; }
-    fs.stat(file, (err, st) => {
-      if (err || !st.isFile()) { res.writeHead(404, headers); res.end(); return; }
-      res.writeHead(200, { ...headers, 'Content-Type': MIME[path.extname(file as string).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size });
-      fs.createReadStream(file as string).pipe(res);
-    });
+    this.serveFile(file, res, headers);
   }
 
   /* The viewers' files (images, PDFs, HTML exports), which the desktop loads as file:// URLs. Only
@@ -571,13 +594,12 @@ export class Gateway {
     const type = ext === '.pdf' ? 'application/pdf' : MIME[ext] || 'application/octet-stream';
     const sandbox = ext === '.html' || ext === '.htm' || ext === '.svg' ? { 'Content-Security-Policy': 'sandbox' } : {};
     res.writeHead(200, { ...headers, ...sandbox, 'Content-Type': type, 'Content-Length': st.size });
-    fs.createReadStream(real).pipe(res);
+    fs.createReadStream(real).on('error', () => res.destroy()).pipe(res);
   }
 
   /** The aios-brain setup page (tailnet only, paired devices only): Funnel, GitHub App, connector URL. */
   private async brainSetup(req: http.IncomingMessage, res: http.ServerResponse, url: URL, headers: Record<string, string>): Promise<void> {
     const b = this.brain!;
-    const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
     const sameOrigin = req.headers['sec-fetch-site'] === 'same-origin' || (() => { try { return new URL(String(req.headers.origin)).host === req.headers.host; } catch { return false; } })();
     let notice = '';
     if (url.pathname === '/brain/setup/funnel' && req.method === 'POST') {
@@ -596,14 +618,14 @@ export class Gateway {
     const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>aios-brain — configuration</title>
 <style>body{font:15px system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#222}section{border:1px solid #ddd;border-radius:10px;padding:1rem 1.2rem;margin:1rem 0}section.done{opacity:.75}h2{font-size:1.05rem;margin:.2rem 0 .6rem}code{background:#f3f3f3;padding:.1rem .3rem;border-radius:4px;word-break:break-all}button{padding:.5rem 1rem;border-radius:8px;border:0;background:#2f81f7;color:#fff;font-size:.95rem;cursor:pointer}.n{color:#b35c00}</style></head><body>
 <h1>aios-brain</h1><p>Ton vault dans n'importe quelle conversation Claude (web, mobile, desktop). Seul ton compte GitHub peut s'y connecter.</p>
-${notice ? `<p class="n">${esc(notice)}</p>` : ''}${created ? `<p class="n">GitHub App créée. Compte autorisé : <b>${esc(created)}</b>.</p>` : ''}
-${step(funnelOn, '1. Exposer aios-brain (et lui seul) sur Internet', funnelOn ? `<p>Adresse publique : <code>${esc(b.publicUrl)}</code></p>` :
-  `<p>Funnel doit être autorisé une fois pour ton tailnet${enableLink ? ` : <a href="${esc(enableLink)}" target="_blank" rel="noopener">autoriser Funnel</a>` : ' (le bouton te donnera le lien si besoin)'}, puis :</p>
+${notice ? `<p class="n">${escHtml(notice)}</p>` : ''}${created ? `<p class="n">GitHub App créée. Compte autorisé : <b>${escHtml(created)}</b>.</p>` : ''}
+${step(funnelOn, '1. Exposer aios-brain (et lui seul) sur Internet', funnelOn ? `<p>Adresse publique : <code>${escHtml(b.publicUrl)}</code></p>` :
+  `<p>Funnel doit être autorisé une fois pour ton tailnet${enableLink ? ` : <a href="${escHtml(enableLink)}" target="_blank" rel="noopener">autoriser Funnel</a>` : ' (le bouton te donnera le lien si besoin)'}, puis :</p>
    <form method="post" action="/brain/setup/funnel"><button>Activer l'exposition (port 443)</button></form>`)}
-${step(b.configured, '2. Connexion par GitHub', b.configured ? `<p>GitHub App configurée${b ? '' : ''}.</p>` :
+${step(b.configured, '2. Connexion par GitHub', b.configured ? `<p>GitHub App configurée.</p>` :
   `<p>Crée l'application GitHub qui vérifiera que c'est bien toi (aucune permission sur tes dépôts) :</p>
-   <form method="post" action="https://github.com/settings/apps/new?state=${esc(state)}"><input type="hidden" name="manifest" value="${esc(manifest)}"><button>Créer la GitHub App</button></form>`)}
-${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramètres → Connecteurs → <i>Ajouter un connecteur personnalisé</i> : nom <code>aios-brain</code>, URL :</p><p><code>${esc(b.connectorUrl)}</code></p><p>Il apparaît ensuite dans Claude mobile et desktop. La première utilisation te fait passer par GitHub.</p>`)}
+   <form method="post" action="https://github.com/settings/apps/new?state=${escHtml(state)}"><input type="hidden" name="manifest" value="${escHtml(manifest)}"><button>Créer la GitHub App</button></form>`)}
+${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramètres → Connecteurs → <i>Ajouter un connecteur personnalisé</i> : nom <code>aios-brain</code>, URL :</p><p><code>${escHtml(b.connectorUrl)}</code></p><p>Il apparaît ensuite dans Claude mobile et desktop. La première utilisation te fait passer par GitHub.</p>`)}
 </body></html>`;
     res.writeHead(200, { ...headers, 'Content-Type': MIME['.html'], 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; base-uri 'none'" });
     res.end(html);
@@ -652,7 +674,7 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
     fs.stat(file, (err, st) => {
       if (err || !st.isFile()) { res.writeHead(404, headers); res.end(); return; }
       res.writeHead(200, { ...headers, 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size });
-      fs.createReadStream(file).pipe(res);
+      fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
     });
   }
 

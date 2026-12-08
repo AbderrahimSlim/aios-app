@@ -29,6 +29,8 @@ export interface AgentChatOptions {
   effort?: string;
   /** Answers running at once; more are refused (one operator, a few tabs at most). */
   maxConcurrent?: number;
+  /** Replaced by tests. */
+  spawn?: typeof spawn;
 }
 
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -50,11 +52,12 @@ export function resolveAgent(framework: string, name: string): string | null {
   return null;
 }
 
-/** The CLI arguments of one answer. Pure, so the read-only guarantees are testable. */
-export function chatArgs(o: { agentFile: string; mcpConfig: string; mcpNames: string[]; message: string; sessionId: string | null; model: string; effort: string }): string[] {
+/** The CLI arguments of one answer. Pure, so the read-only guarantees are testable. The message is NOT one
+    of them: `-p` reads it on stdin, so a message starting with `-` can never be parsed as an option. */
+export function chatArgs(o: { agentFile: string; mcpConfig: string; mcpNames: string[]; sessionId: string | null; model: string; effort: string }): string[] {
   const allowed = ['Read', 'Grep', 'Glob', ...o.mcpNames.map((n) => `mcp__${n}`)];
   const args = [
-    '-p', o.message,
+    '-p',
     '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--model', o.model, '--effort', o.effort,
     '--tools', 'Read,Grep,Glob',
@@ -103,13 +106,13 @@ export class AgentChat {
     if (this.running.size >= (this.o.maxConcurrent ?? 2)) return fail('déjà occupé, réessayez dans un instant');
 
     const args = chatArgs({
-      agentFile, mcpConfig: this.mcpConfig, mcpNames: Object.keys(this.o.mcpServers), message, sessionId,
+      agentFile, mcpConfig: this.mcpConfig, mcpNames: Object.keys(this.o.mcpServers), sessionId,
       model: this.o.model || 'sonnet', effort: this.o.effort || 'medium',
     });
     const env = { ...process.env };
     delete env.CLAUDE_CODE_CHILD_SESSION;
     env.CLAUDE_AGENT_NAME = path.basename(agentFile, '.md');
-    const p = spawn(findClaude(), args, { cwd: this.o.framework, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = (this.o.spawn ?? spawn)(findClaude(), args, { cwd: this.o.framework, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.running.add(p);
     let finished = false;
     let stderr = '';
@@ -128,6 +131,9 @@ export class AgentChat {
         for (const e of eventsOf(j)) (e.type === 'done' || e.type === 'error' ? finish(e) : send(e));
       }
     });
+    /* A CLI that dies before reading its prompt breaks the pipe (EPIPE): its exit reports the failure. */
+    p.stdin!.on('error', () => undefined);
+    p.stdin!.end(message, 'utf8');
     p.stderr!.setEncoding('utf8');
     p.stderr!.on('data', (d: string) => { stderr = (stderr + d).slice(-1000); });
     p.on('error', (err) => { this.running.delete(p); finish({ type: 'error', message: `claude introuvable : ${err.message}` }); });
