@@ -14,12 +14,13 @@ a terminal.
 
 | | |
 |---|---|
-| **macOS** (Apple Silicon, macOS 11+) | [AIOS-arm64.dmg](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) |
+| **macOS** (Apple Silicon; Intel from the first release after 0.18.1; macOS 12+) | [Download for Mac](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-arm64.dmg) <!-- From the first universal release on, the installer is AIOS-universal.dmg and each release also attaches it as AIOS-arm64.dmg, so this link works before and after that release (RELEASING.md › Download names). Once a published release carries AIOS-universal.dmg: point the link there and say "Apple Silicon and Intel". --> |
 | **Windows** (x64) | [AIOS-x64.exe](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x64.exe) |
 | **Linux** (x86_64) | [AIOS-x86_64.AppImage](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-x86_64.AppImage) · [AIOS-amd64.deb](https://github.com/The-AIOS/aios-app/releases/latest/download/AIOS-amd64.deb) |
 
 **macOS:** signed with a Developer ID, notarized by Apple, and stapled, so it opens on first
-launch with no warning. On an Intel Mac? Open an issue; the build is one flag away.
+launch with no warning. Releases up to 0.18.1 are Apple Silicon only; from the next one, the same
+link serves one universal installer that runs on both Apple Silicon and Intel Macs.
 
 **Windows:** the installer is code-signed (publisher **Pulsar Labs**). Each new version starts with
 no download history, so SmartScreen may still show *"Windows protected your PC"* the first time:
@@ -35,7 +36,8 @@ protection. Setup gives each download a time limit and names the file it was wai
 **Linux:** make the AppImage executable (`chmod +x AIOS-x86_64.AppImage`) and run it, or install
 the `.deb` with `sudo apt install ./AIOS-amd64.deb`.
 
-Every build updates itself: it checks quietly and installs on the next quit.
+Every build checks for updates quietly. On macOS and Windows it installs an update on the next quit; on Linux it
+offers the download from the release page instead.
 
 ## Setup is four steps
 
@@ -62,7 +64,7 @@ information they do not have.
 - **Four layouts** — Stacked · Facing · IDE · Zen, on ⌘1–4
 - **Setup** — every check knows its own fix, and each fix runs where you can watch it
 - **Plugins** — browse and install through Claude Code's own plugin system, never a copy of it
-- **Auto-update** — checks quietly, installs on next quit, verified through the code signature
+- **Auto-update** — checks quietly; on macOS and Windows it installs on next quit, only once the update's signature names the publisher; on Linux it offers the download instead
 
 Keyboard: `⌘K` palette · `⌘P` open a file · `⌘J` ask · `⌘N` spawn a session · `⌘/` the full sheet.
 

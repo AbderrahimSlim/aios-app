@@ -1,4 +1,4 @@
-import { app, ipcMain, BrowserWindow, powerMonitor, Notification } from 'electron';
+import { app, ipcMain, BrowserWindow, powerMonitor, Notification, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -11,6 +11,8 @@ import { heldSendCount } from './commandBus';
 import { installStep, mayAutoInstall, SAMPLE_MS, NEVER_QUIET_WARN_MS } from '../core/autoInstall';
 import { shouldNotifyUpdate, parseNotified } from '../core/updateNotice';
 import { formatUpdaterLine, shouldRotateUpdaterLog, quitInstallPlan, ownsQuitInstall } from '../core/updaterLog';
+import { updateMode, applyUpdateMode, offerUrl } from '../core/updateMode';
+import { installSignatureCheck, verifyUpdateSignature, nodeRun, isUncheckedRefusal } from '../core/updateSignature';
 import { t } from '../i18n';
 
 /**
@@ -102,7 +104,7 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     try {
       const r = await autoUpdater.checkForUpdates();
       const v = r && r.updateInfo ? r.updateInfo.version : '';
-      return { ok: true, version: v || '', current: app.getVersion() };
+      return { ok: true, version: v || '', current: app.getVersion(), offer: updateMode(process.platform) === 'offer' };
     } catch (e) { return { ok: false, message: String((e as Error)?.message ?? e), current: app.getVersion() }; }
   });
 
@@ -136,8 +138,18 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   const ownQuit = ownsQuitInstall(process.platform) && typeof nsis.install === 'function';
   const quitState = { downloaded: false, triggered: false, version: '' };
 
-  autoUpdater.autoDownload = true;              // fetch in the background…
-  autoUpdater.autoInstallOnAppQuit = !ownQuit;  // …install on the next quit (no forced restart)
+  /* Linux only offers the download (src/core/updateMode.ts): nothing is fetched, nothing installs on quit, and the
+     pill opens the releases page. macOS and Windows fetch in the background and install on the next quit. */
+  const mode = applyUpdateMode(autoUpdater, process.platform, ownQuit);   // install: fetch in the background, install on the next quit
+  const offered = { version: '' };                                          // offer: the version main last offered, read by openDownload
+  ulog('info', mode === 'offer' ? 'updates on this platform: check and offer the download, never install' : 'updates: download and install on quit');
+  /* #318: on Windows the downloaded installer's signature check is the App's own (src/core/updateSignature.ts): Windows
+     PowerShell, then PowerShell 7, and REFUSED when neither gives a verdict, where electron-updater would install it
+     with only its checksum checked. The refusal turns the pill into the release page's download (the 'error' below). */
+  const fetching = { version: '' };   // the version being downloaded, for that offer
+  if (installSignatureCheck(autoUpdater, process.platform, (names, file) => verifyUpdateSignature(names, file, { run: nodeRun, env: process.env, log: ulog }))) {
+    ulog('info', "updates: the App checks each installer's signature itself (Windows PowerShell, then PowerShell 7; refused when neither answers)");
+  }
 
   const emit = send;
 
@@ -161,7 +173,11 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     },
   } as never;
   autoUpdater.on('checking-for-update', () => emit('checking'));
-  autoUpdater.on('update-available', (info) => emit('available', { version: info.version }));
+  autoUpdater.on('update-available', (info) => {
+    fetching.version = String(info.version || '');
+    if (mode === 'offer') offered.version = String(info.version || '');
+    emit(mode === 'offer' ? 'offer' : 'available', { version: info.version });
+  });
   autoUpdater.on('update-not-available', () => emit('none'));
   autoUpdater.on('download-progress', (p) => emit('progress', { percent: Math.round(p.percent) }));
   autoUpdater.on('update-downloaded', (info) => {
@@ -172,7 +188,17 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
     unattended.readyVersion = String(info.version || '');
     syncUnattended();
   });
-  autoUpdater.on('error', (err) => emit('error', { message: String(err?.message ?? err) }));
+  autoUpdater.on('error', (err) => {
+    /* #318: an installer nobody could check is not installed, and is not hidden either: the pill offers it from the release
+       page, the version's own (offerUrl), where the operator downloads it and Windows checks it on install. */
+    if (isUncheckedRefusal(err)) {
+      offered.version = fetching.version;
+      ulog('warn', `update ${fetching.version || '(unknown)'} not installed: its signature could not be checked; offering the release page`);
+      emit('offer', { version: fetching.version, unchecked: true });
+      return;
+    }
+    emit('error', { message: String(err?.message ?? err) });
+  });
 
   // Manual "check now" + "restart & install". `updater:check` IS wired: the app menu's
   // "Check for updates" sends the `checkUpdates` intent, which the renderer answers with a
@@ -181,8 +207,19 @@ export function initAutoUpdater(getWin: () => BrowserWindow | undefined): void {
   ipcMain.handle('updater:check', () => autoUpdater.checkForUpdates());
   // Mark the quit BEFORE installing: quitAndInstall closes the windows first, and a window that
   // hides on close (macOS) would otherwise swallow the install. See quitState.ts.
-  const install = (): void => { markQuitting(); autoUpdater.quitAndInstall(); };
+  const install = (): void => {
+    if (mode === 'offer') { ulog('warn', 'install refused: this platform only offers the download'); return; }
+    markQuitting(); autoUpdater.quitAndInstall();
+  };
   ipcMain.handle('updater:quitAndInstall', install);
+  /* The offered download: a release page built in core/updateMode.ts from the repository and the version main itself
+     was offered (a plain X.Y.Z, else the latest release page). The renderer passes nothing; https only. */
+  ipcMain.handle('updater:openDownload', () => {
+    const url = offerUrl(offered.version);
+    if (!/^https:\/\//.test(url)) return false;
+    void shell.openExternal(url);
+    return true;
+  });
   unattended.install = install;
 
   if (ownQuit) {
