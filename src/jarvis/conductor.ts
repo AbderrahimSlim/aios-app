@@ -84,6 +84,7 @@ export class Conductor extends EventEmitter {
     const env = { ...process.env };
     delete env.CLAUDE_CODE_CHILD_SESSION;          // an inherited marker would turn transcript saving off
     env.CLAUDE_AGENT_NAME = this.o.agentName || 'jarvis';
+    env.MCP_TIMEOUT = env.MCP_TIMEOUT || '60000'; // uvx workspace-mcp can exceed the 30 s default
     this.emitEv({ type: 'status', state: 'starting' });
     const p = spawn(findClaude(), args, { cwd: this.o.workspace, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.proc = p;
