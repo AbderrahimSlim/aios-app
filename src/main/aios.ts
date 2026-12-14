@@ -4673,7 +4673,7 @@ export function designerRead(relPath: string): { description: string; body: stri
 export function designerCatalog(kind: string): DesignerEntry[] {
   const root = frameworkRoot();
   if (!root) return [];
-  const rel = (abs: string) => (abs.startsWith(root) ? abs.slice(root.length).replace(/^\/+/, '') : abs);
+  const rel = (abs: string) => (abs.startsWith(root) ? path.relative(root, abs).split(path.sep).join('/') : abs);
   const isCustom = (p: string) => /(^|\/)custom(\/|$)/.test(p);
   if (kind === 'agent') {
     return discoverAgents().map((a) => ({ name: a.name, description: a.description, group: a.group, path: rel(a.filePath), custom: isCustom(rel(a.filePath)) }));
