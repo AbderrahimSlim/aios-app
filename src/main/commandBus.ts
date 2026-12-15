@@ -11,6 +11,7 @@ import { typedShellFor } from '../core/spawnShell';
 import { resolveTierWith, type TierAnswer } from '../core/tierResolve';
 import { recordTyped } from './busSent';
 import { settingsToFile } from './advisorFile';
+import { resolveMcpProfile, requestedMcpProfile } from './mcpProfile';
 import { contract4LaunchArgs, cleanFrom, advisorModelFor } from '../core/contract4';
 import { needsConsultBlock, ADVISOR_CONSULT_BLOCK } from '../core/advisor';
 import { normalizeVerb } from '../core/busVerbs';
@@ -1062,8 +1063,11 @@ function runSpawn(win: () => BrowserWindow | undefined, heldPath: string, req: B
     // one instead of sitting idle (mirrors the `spawn` wrapper).
     const c4 = contract4Args(req);
     if ('error' in c4) { markUndelivered(heldPath, req, c4.error); return; }
+    /* Host-only, outside the contract: `mcpProfile` limits the session to the servers one profile file lists. */
+    const prof = resolveMcpProfile(requestedMcpProfile(heldPath));
+    if ('error' in prof) { markUndelivered(heldPath, req, prof.error); return; }
     const cmd = buildSpawnCmd(aios.shellSettings().claudeCmd, req.name, {
-      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs: c4.args, shell: typedShellFor(process.platform),
+      task: req.task || 'Start session', model, envModelWins, taskFile, taskVia, addDirs, extraArgs: [...c4.args, ...prof.args], shell: typedShellFor(process.platform),
     });
     // the first prompt the worker receives is bus-typed too — record exactly that text.
     recordTyped(firstPromptText(req.task || 'Start session', taskFile, taskVia) as string, req.name, 'spawn');

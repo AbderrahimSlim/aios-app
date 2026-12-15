@@ -165,6 +165,10 @@ async function start(): Promise<void> {
          on its own or is closed from the Sessions tab. */
       if (readJson('jarvis.json').mobileSession === true) {
         const mobile = who.mobileSession;
+        /* Optional `"mobileProfile": "mobile-min"` in jarvis.json: the relaunched session loads only the MCP servers of
+           ~/.aios/mcp-profiles/<name>.json (the bus honours the request's `mcpProfile`, see main/mcpProfile). Read at
+           each relaunch, so a change needs no host restart. */
+        const mobileProfile = () => { const p = readJson('jarvis.json').mobileProfile; return typeof p === 'string' && p ? p : undefined; };
         const keep = (retry = true) => {
           const state = sched.revive(mobile);
           if (state === 'closed' && retry) setTimeout(() => keep(false), 15_000);   // once the dead terminal has exited
@@ -172,7 +176,7 @@ async function start(): Promise<void> {
           try {
             fs.mkdirSync(INBOX, { recursive: true });
             const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
-            fs.writeFileSync(path.join(INBOX, `${stamp}-${mobile}.json`), JSON.stringify({ name: mobile, task: `Tu es la session mobile de ${who.name} : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.`, tier: 'scale', effort: 'medium' }));
+            fs.writeFileSync(path.join(INBOX, `${stamp}-${mobile}.json`), JSON.stringify({ name: mobile, task: `Tu es la session mobile de ${who.name} : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.`, tier: 'scale', effort: 'medium', ...(mobileProfile() ? { mcpProfile: mobileProfile() } : {}) }));
             sched.track(mobile);
             activity(HOST_HOME, 'bus', `session « ${mobile} » relancée pour l’app Claude`);
           } catch (e) { console.error(`[host] ${mobile} keep-alive:`, e); }   // a timer must never crash the host
