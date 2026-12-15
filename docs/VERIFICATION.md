@@ -31,13 +31,25 @@ Liens symboliques sous Windows, ignorés par décision de l'opérateur du 2026-1
 |---|---|---|
 | R-1 | Onglet Skills après Accueil, skills rangés par thème, badge « inactif » | `e2e/r-1-onglet-skills.spec.js` |
 | R-2 | Clic sur une carte → son SKILL.md s'ouvre | `e2e/r-1-onglet-skills.spec.js` |
+| R-3 | « Nouveau terminal » → onglet terminal, commande tapée, sortie visible | `e2e/r-3-terminal.spec.js` |
+| R-4 | `/m` : quatre onglets, message « Jarvis indisponible », actions visibles | `e2e/r-4-mobile.spec.js` |
+| R-5 | `/m` : un terminal de l'hôte s'ouvre, reçoit une commande, Ctrl-C demande confirmation | `e2e/r-4-mobile.spec.js` |
+| R-6 | Chat avec Claude (Assistant AIOS) | pas de test : exige un vrai Claude connecté |
+| R-7 | Wall-E / Jarvis vocal (micro, réponse, outils) | pas de test : exige clés Gradium, micro et nœud ; l'hôte de test coupe Jarvis |
+| R-8 | Fermer une session depuis `/m` (« Clôturer une session ») et geste retour | pas de test : exige une session Claude vivante |
 
-Couverture : 2/2 parcours recensés. Les autres parcours de l'App (terminal, chat, explorateur, Jarvis, `/m`…) ne sont pas encore recensés : `/verifie couvre-tout` pour le rattrapage.
+Couverture : 5/8 parcours recensés (3 sans test, avec leur raison). Non recensés : explorateur de fichiers, routines, App de bureau (Electron).
 
 ## Parcours
 
 - **R-1** : j'ouvre l'App, je vois l'onglet Skills juste après Accueil ; mes skills y sont rangés par thème dans l'ordre de `_themes.<langue>.json`, un skill non classé est dans « Autres skills », un skill sans lien dans `~/.claude/skills` porte le badge « inactif ».
 - **R-2** : dans l'onglet Skills, je clique sur une carte, je vois son `SKILL.md` s'ouvrir dans un onglet.
+- **R-3** : je clique « Nouveau terminal », un onglet terminal s'ouvre ; je tape une commande, j'en vois la sortie.
+- **R-4** : j'ouvre `/m`, je vois Jarvis · Actions · Sessions · Aujourd'hui ; sans Jarvis, la page dit qu'il est indisponible.
+- **R-5** : un terminal ouvert sur l'hôte est listé dans Sessions de `/m` ; je l'ouvre, j'envoie une commande, je vois la sortie ; un premier appui sur Ctrl-C affiche « Confirmer Ctrl-C ? ».
+- **R-6** : j'écris à l'Assistant AIOS, Claude répond (non testé : Claude réel requis).
+- **R-7** : je parle à Wall-E, il répond et agit (non testé : Jarvis, Gradium et micro requis).
+- **R-8** : sur `/m`, je clôture une session et le geste retour referme la vue (non testé : session Claude vivante requise).
 
 ## Checklist déclenchée par le diff
 
