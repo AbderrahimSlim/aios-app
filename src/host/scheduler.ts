@@ -132,20 +132,29 @@ export class Scheduler {
   /** Sessions launched by the host: name → has its Claude ever been seen? Kept on disk, so a restart
       does not mistake a session still waiting on its first question for a dead one. */
   private seen: Record<string, boolean> = {};
+  /** When each unseen launch was written (launched-at.json, beside the flags): a launch that stays unseen
+      too long is given up on instead of being waited for forever. */
+  private launchedAt: Record<string, number> = {};
+  private static readonly UNSEEN_LIMIT_MS = 15 * 60 * 1000;
   private gov: Governor = { maxFiveHourPct: 70, maxConcurrent: 2 };
 
   constructor(private readonly d: SchedulerDeps) {
     this.dir = path.join(d.framework, 'vault', '00 - notes', 'routines');
     try { this.seen = JSON.parse(fs.readFileSync(path.join(d.hostHome, 'launched-sessions.json'), 'utf8')); } catch { /* none yet */ }
+    try { this.launchedAt = JSON.parse(fs.readFileSync(path.join(d.hostHome, 'launched-at.json'), 'utf8')); } catch { /* none yet */ }
   }
 
-  private remember(name: string, started: boolean): void {
+  private remember(name: string, started: boolean, now: number = Date.now()): void {
     this.seen[name] = started;
-    try { fs.writeFileSync(path.join(this.d.hostHome, 'launched-sessions.json'), JSON.stringify(this.seen)); } catch { /* best effort */ }
+    if (started) delete this.launchedAt[name]; else this.launchedAt[name] = now;
+    try {
+      fs.writeFileSync(path.join(this.d.hostHome, 'launched-sessions.json'), JSON.stringify(this.seen));
+      fs.writeFileSync(path.join(this.d.hostHome, 'launched-at.json'), JSON.stringify(this.launchedAt));
+    } catch { /* best effort */ }
   }
 
   /** A launch request for `name` was written to the inbox. */
-  track(name: string): void { this.remember(name, false); }
+  track(name: string, now: number = Date.now()): void { this.remember(name, false, now); }
 
   /** The running Claude sessions of that name (or renamed from it). */
   private session(name: string): SessionRow[] {
@@ -164,8 +173,17 @@ export class Scheduler {
   }
 
   /** For a session to keep alive (idle is fine): leave it, close its dead terminal, or start it. */
-  revive(name: string): 'keep' | 'closed' | 'start' {
-    if (this.session(name).length || this.awaiting(name)) return 'keep';
+  revive(name: string, now: number = Date.now()): 'keep' | 'closed' | 'start' {
+    if (this.session(name).length) return 'keep';
+    if (this.awaiting(name)) {
+      /* Never seen: it may be on a first question, but not for ever. A `false` flag without a date (written
+         before the dates existed) starts counting now. */
+      const at = this.launchedAt[name];
+      if (at === undefined) { this.remember(name, false, now); return 'keep'; }
+      if (now - at < Scheduler.UNSEEN_LIMIT_MS) return 'keep';
+      activity(this.d.hostHome, 'bus', `« ${name} » lancée mais jamais vue après ${Math.round((now - at) / 60_000)} min : terminal fermé, relance`);
+      this.remember(name, true, now);                       // given up on: the next launch is tracked afresh
+    }
     if (!this.d.terminals().includes(name)) return 'start';
     this.d.closeTerminals(name);
     return 'closed';

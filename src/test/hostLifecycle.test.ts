@@ -63,6 +63,29 @@ test('keep-alive: a first question is left alone, a dead Claude is replaced, acr
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+test('keep-alive: a launch never seen is given up on after 15 min, and a dateless flag starts counting', () => {
+  const root = tmp();
+  let terminals: string[] = ['x-mobile'];
+  const rows: SessionRow[] = [];
+  const make = () => new Scheduler({ framework: root, hostHome: root, terminals: () => terminals, sessions: () => rows, closeTerminals: () => { terminals = []; } });
+  const t0 = Date.UTC(2026, 11, 15, 10, 0);
+  const min = (n: number) => t0 + n * 60_000;
+  let s = make();
+  s.track('x-mobile', t0);
+  assert.equal(s.revive('x-mobile', min(14)), 'keep', 'inside the limit: it may be on a first question');
+  s = make();                                                // the date survives a restart
+  assert.equal(s.revive('x-mobile', min(16)), 'closed', 'past the limit: terminal closed');
+  assert.equal(s.revive('x-mobile', min(17)), 'start');
+  assert.match(fs.readFileSync(path.join(root, 'activity.jsonl'), 'utf8'), /jamais vue après 16 min/);
+  fs.writeFileSync(path.join(root, 'launched-sessions.json'), JSON.stringify({ 'x-mobile': false }));
+  fs.rmSync(path.join(root, 'launched-at.json'));
+  terminals = ['x-mobile'];
+  s = make();
+  assert.equal(s.revive('x-mobile', min(100)), 'keep', 'a flag with no date starts counting now');
+  assert.equal(s.revive('x-mobile', min(116)), 'closed');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('distiller: the first line after a checkpoint is kept', async () => {
   const root = tmp();
   const file = path.join(root, 's.jsonl');

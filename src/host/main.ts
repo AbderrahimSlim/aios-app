@@ -169,8 +169,16 @@ async function start(): Promise<void> {
            ~/.aios/mcp-profiles/<name>.json (the bus honours the request's `mcpProfile`, see main/mcpProfile). Read at
            each relaunch, so a change needs no host restart. */
         const mobileProfile = () => { const p = readJson('jarvis.json').mobileProfile; return typeof p === 'string' && p ? p : undefined; };
+        let lastRequest = 0;
         const keep = (retry = true) => {
           const state = sched.revive(mobile);
+          if (state === 'keep') lastRequest = 0;
+          if (state === 'start' && lastRequest) {
+            /* A request written earlier and still no session: the bus took it without effect (a connected page
+               asleep, a launch that failed). Say so, instead of staying silent. */
+            activity(HOST_HOME, 'bus', `relance de « ${mobile} » sans effet : demandée il y a ${Math.round((Date.now() - lastRequest) / 60_000)} min, aucune session`);
+            lastRequest = 0;
+          }
           if (state === 'closed' && retry) setTimeout(() => keep(false), 15_000);   // once the dead terminal has exited
           if (state !== 'start' || sched.blocked()) return;
           try {
@@ -178,6 +186,7 @@ async function start(): Promise<void> {
             const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
             fs.writeFileSync(path.join(INBOX, `${stamp}-${mobile}.json`), JSON.stringify({ name: mobile, task: `Tu es la session mobile de ${who.name} : l'opérateur te rejoint depuis l'app Claude (Remote Control). Lis USER.md, puis attends ses messages.`, tier: 'scale', effort: 'medium', ...(mobileProfile() ? { mcpProfile: mobileProfile() } : {}) }));
             sched.track(mobile);
+            lastRequest = Date.now();
             activity(HOST_HOME, 'bus', `session « ${mobile} » relancée pour l’app Claude`);
           } catch (e) { console.error(`[host] ${mobile} keep-alive:`, e); }   // a timer must never crash the host
         };
