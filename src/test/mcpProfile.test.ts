@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveMcpProfile, requestedMcpProfile, profilesDir } from '../main/mcpProfile';
+import { buildSpawnCmd } from '../core/commandBus';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-profile-'));
 fs.mkdirSync(profilesDir(home), { recursive: true });
@@ -16,7 +17,15 @@ test('mcpProfile: absent or empty adds nothing (control: every other request is 
 
 test('mcpProfile: a profile that exists limits the session to its servers', () => {
   const r = resolveMcpProfile('mobile-min', home);
-  assert.deepEqual(r, { args: ['--strict-mcp-config', '--mcp-config', path.join(profilesDir(home), 'mobile-min.json')] });
+  assert.deepEqual(r, { args: ['--strict-mcp-config', `--mcp-config=${path.join(profilesDir(home), 'mobile-min.json')}`] });
+});
+
+test('mcpProfile: the launch line keeps the task out of --mcp-config (the option is variadic)', () => {
+  const r = resolveMcpProfile('mobile-min', home);
+  assert.ok('args' in r);
+  const cmd = buildSpawnCmd('claude', 'wall-e-mobile', { task: 'go', extraArgs: (r as { args: string[] }).args, shell: 'posix' });
+  assert.ok(!/--mcp-config\s/.test(cmd), `no separate-value form in: ${cmd}`);
+  assert.ok(/--mcp-config=\S+ 'go'$/.test(cmd), `the task comes after a single-token option: ${cmd}`);
 });
 
 test('mcpProfile: a missing profile is an error, never a launch without it', () => {

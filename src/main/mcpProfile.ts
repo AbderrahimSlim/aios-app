@@ -23,7 +23,9 @@ export function resolveMcpProfile(
   if (typeof name !== 'string' || !NAME.test(name) || name.startsWith('.')) return { error: `mcpProfile '${String(name)}' is not a profile name (letters, digits, . _ -)` };
   const file = path.join(profilesDir(home), `${name}.json`);
   if (!fs.existsSync(file)) return { error: `mcpProfile '${name}' has no file at ${file} — not launched without it` };
-  return { args: ['--strict-mcp-config', '--mcp-config', file] };
+  /* `--mcp-config=<file>`, never `--mcp-config <file>`: the option is variadic, so in the separate form the
+     task typed after it is read as a second config file and claude exits before it starts (seen 15/12). */
+  return { args: ['--strict-mcp-config', `--mcp-config=${file}`] };
 }
 
 /** The `mcpProfile` the request file carries, if any. The held file is the request as written. */
