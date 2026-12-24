@@ -241,11 +241,14 @@ body.aios-mobile .jv-msg { max-width: 85%; padding: 10px 14px; }
 body.aios-mobile .jv-user { background: var(--chat-user-bg); color: #FFFFFF; border-radius: 18px 18px 4px 18px; }
 body.aios-mobile .jv-jarvis { background: var(--surface); border: 1px solid var(--line); border-radius: 18px 18px 18px 4px; }
 body.aios-mobile .jv-tool { font-family: var(--mono); font-size: 12px; color: var(--muted); opacity: 1; }
-body.aios-mobile .jv-error { color: var(--danger); }
+body.aios-mobile .jv-error { color: var(--danger); background: var(--surface); border-color: var(--danger); }
 body.aios-mobile #jarvis-panel .jv-opts { padding: 8px 16px 0; gap: 14px; font-size: 13px; color: var(--muted); opacity: 1; border-top: 1px solid var(--surface-2); flex-wrap: wrap; }
-body.aios-mobile #jarvis-panel .jv-opts select { min-height: 36px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font: inherit; }
+body.aios-mobile #jarvis-panel .jv-opts select { height: 36px; min-height: 36px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; font: inherit; }
 body.aios-mobile #jarvis-panel footer { border: 0; padding: 8px 16px 10px; gap: 8px; align-items: flex-end; }
 body.aios-mobile #jarvis-input { height: auto; min-height: 48px; border-radius: 24px; padding: 13px 16px; font-size: 16px; background: var(--surface); }
+body.aios-mobile #jarvis-input { line-height: 22px; }
+body.aios-mobile #jarvis-orb { border: 0; color: #FFFFFF; }
+body.aios-mobile #jarvis-orb svg { width: 36%; height: 36%; }
 body.aios-mobile #jarvis-panel footer button { width: 48px; height: 48px; min-width: 48px; border-radius: 50%; font-size: 18px; display: flex; align-items: center; justify-content: center; }
 body.aios-mobile #jarvis-mic { background: var(--accent); color: var(--chat-on-accent); border-color: var(--accent); }
 body.aios-mobile #jarvis-mic.on { background: var(--warn); border-color: var(--warn); }

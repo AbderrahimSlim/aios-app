@@ -1,9 +1,10 @@
 /* Jarvis panel (host mode). Colours come from theme.css tokens only. */
 #jarvis-orb {
   position: fixed; left: 16px; bottom: 16px; z-index: 2147483000;
-  width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--line);
-  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--accent) 35%, var(--surface)), var(--surface) 70%);
-  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent);
+  width: 52px; height: 52px; border-radius: 50%; border: 2px solid var(--accent); padding: 0;
+  display: flex; align-items: center; justify-content: center; color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent), 0 6px 18px rgba(0,0,0,.28);
   cursor: pointer; transition: transform .2s, box-shadow .3s;
 }
 #jarvis-orb:hover { transform: scale(1.06); }
@@ -29,12 +30,16 @@
 .jv-jarvis { align-self: flex-start; background: var(--surface-2); }
 .jv-tool { align-self: flex-start; font-size: 12px; opacity: .7; padding: 0 4px; }
 .jv-tool.done::before { content: '✓ '; } .jv-tool.failed::before { content: '✗ '; } .jv-tool.run::before { content: '… '; }
-.jv-error { align-self: stretch; font-size: 12px; color: var(--accent-ink); background: var(--accent-soft); }
+.jv-error { align-self: stretch; font-size: 12px; color: var(--ink); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--surface)); }
 .jv-partial { align-self: flex-end; opacity: .6; font-style: italic; }
 #jarvis-panel footer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); align-items: center; }
-#jarvis-input { flex: 1; resize: none; height: 36px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
-#jarvis-panel footer button { height: 36px; min-width: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); cursor: pointer; }
+#jarvis-input { flex: 1; min-width: 0; margin: 0; box-sizing: border-box; min-height: 36px; line-height: 18px; resize: none; height: 36px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
+#jarvis-panel footer button { display: inline-flex; align-items: center; justify-content: center; margin: 0; padding: 0; height: 36px; min-width: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); cursor: pointer; }
 #jarvis-mic.on { background: var(--accent); color: var(--chat-on-accent, var(--surface)); border-color: var(--accent); }
-#jarvis-panel .jv-opts { display: flex; gap: 10px; padding: 0 12px 8px; font-size: 12px; opacity: .8; }
+/* One line of settings: each label centres its own field, so box, text and list share an axis. */
+#jarvis-panel .jv-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 12px 8px; font-size: 12px; opacity: .8; }
+#jarvis-panel .jv-opts label { display: inline-flex; align-items: center; gap: 6px; margin: 0; min-height: 28px; white-space: nowrap; }
+#jarvis-panel .jv-opts input { margin: 0; }
+#jarvis-panel .jv-opts select { margin: 0; height: 28px; max-width: 180px; }
 .jv-unavailable { font-size: 14px; }
 #jarvis-panel :disabled { opacity: .4; cursor: not-allowed; }

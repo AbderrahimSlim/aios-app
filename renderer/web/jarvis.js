@@ -27,6 +27,8 @@
 
   // ── UI ──────────────────────────────────────────────────────────────────────────────────────
   const orb = el('button', { id: 'jarvis-orb', title: `${NAME} (Alt+J)`, 'aria-label': NAME });
+  /* The button's glyph: a voice wave. */
+  orb.innerHTML = '<svg viewBox="0 0 24 24" width="50%" height="50%" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>';
   const log = el('div', { id: 'jarvis-log', 'aria-live': 'polite' });
   const input = el('textarea', { id: 'jarvis-input', placeholder: `Parle ou écris à ${NAME}…`, rows: '1' });
   const mic = el('button', { id: 'jarvis-mic', title: 'Micro' }, '🎙');
