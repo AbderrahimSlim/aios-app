@@ -414,6 +414,7 @@
       mine = views.get(name);
     } else {
       const live = ptys.filter((p) => p.name === name).pop();
+      if (live && live.attached && !live.mine && window.aiosWatch) { window.aiosWatch.open(live.id); return false; }
       if (live && live.attached && !live.mine) { toast(`« ${name} » est ouverte sur un autre appareil : ferme-la là-bas pour l’ouvrir ici.`); return false; }
       if (!live) { toast(`« ${name} » n’est plus sur l’hôte.`); void loadSessions(); return false; }
     }
@@ -775,7 +776,8 @@
       const st = stateOf(r);
       rows.push({ name: p.name,
         detail: [r && r.name !== p.name ? '« ' + r.name + ' »' : '', r && r.folder, r ? ago(r.updatedAt) : 'pas de session Claude'].filter(Boolean).join(' · '),
-        status: elsewhere ? 'Ouverte ailleurs' : st.status, tone: elsewhere ? 'off' : st.tone, open: !elsewhere, at: (r && r.updatedAt) || 0 });
+        status: elsewhere ? (window.aiosWatch ? 'Ailleurs · suivre' : 'Ouverte ailleurs') : st.status, tone: elsewhere ? 'off' : st.tone, open: !elsewhere,
+        watch: elsewhere && window.aiosWatch ? p.id : null, at: (r && r.updatedAt) || 0 });
     }
     for (const r of regs) {
       if (matched.has(r)) continue;
@@ -787,8 +789,9 @@
     if (!rows.length) { list.replaceChildren(el('p', 'm-empty', 'Aucune session en cours.')); return; }
     rows.sort((a, b) => Number(b.open) - Number(a.open) || b.at - a.at);
     list.replaceChildren(...rows.map((x) => {
-      const row = el(x.open ? 'button' : 'div', 'm-session ' + x.tone + (x.open ? '' : ' disabled'));
-      if (x.open) { row.type = 'button'; row.addEventListener('click', () => void openSession(x.name, null)); }
+      const tap = x.open || x.watch != null;
+      const row = el(tap ? 'button' : 'div', 'm-session ' + x.tone + (tap ? '' : ' disabled'));
+      if (tap) { row.type = 'button'; row.addEventListener('click', () => { if (x.open) void openSession(x.name, null); else window.aiosWatch.open(x.watch); }); }
       const dot = el('span', 'm-dot'); dot.setAttribute('aria-hidden', 'true');
       const text = el('span', 'm-session-text');
       text.append(el('span', 'm-session-name', x.name), el('span', 'm-session-detail', x.detail));

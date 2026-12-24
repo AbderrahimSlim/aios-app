@@ -54,6 +54,14 @@ name, which the renderer's restore and resume paths do, gets the live pty back w
 Only a pty's owner may write to, resize, kill or query it. When a pty is taken back, the renderer's
 opening command (`pty:run`) is swallowed: it is never typed into the live session.
 
+## Several screens, one writer
+
+A terminal held by another page can be watched live (cockpit: "Terminaux ailleurs"; phone: its row in
+Sessions): `host:watch` replays the last 256 KB, then the output goes to the owner and every watcher.
+Only the owner writes. "Prendre la main" (`host:take`) moves control, gives the pty the new screen's size
+and tells the previous owner, which can take it back. Closing the view, or losing the connection, gives
+control back to who had it. The view is a raw terminal (`renderer/web/watch.js`), not the chat view; app.js is untouched.
+
 ## Sessions outlive the host
 
 Ptys live in a separate **session supervisor** (`src/host/supervisor.ts`), started detached by the host
@@ -69,7 +77,6 @@ card do not see it until it is reopened.
 ## Not yet (next steps of phase 1)
 
 - A machine reboot ends every pty; named Claude sessions come back with `--resume`.
-- Several viewers on one session, and an explicit "take control".
 - File uploads for drag-and-drop (the browser never learns a dropped file's path).
 - Desktop-only surfaces are inert in host mode: tray, global quick bar, keep-awake, auto-update,
   `<webview>` browser panes, native menus.

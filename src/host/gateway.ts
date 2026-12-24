@@ -49,6 +49,11 @@ interface Client { ws: WebSocket; deviceId: string; wc: FakeWebContents; infligh
   /** Declared at hello: this page opens/drives panes on a bus request. False until it has said hello. */
   bus: boolean; }
 
+/* SEVERAL SCREENS, ONE WRITER. A page may WATCH a pty another page holds (`host:watch`): it gets the
+   recent output, then the same output as the owner, and nothing it types reaches the session. It may take
+   control (`host:take`): the previous owner becomes a watcher and is told (`host:control`), and the pty takes
+   the new writer's size. When a page that took control stops watching or goes away, control goes back. */
+
 /* SESSIONS OUTLIVE THEIR CLIENT (RFC §5.1, §8 "client disconnects mid-session").
    Every pty is spawned with this router as its `e.sender`, so its output never depends on a socket.
    A pty is owned by the client that spawned it; when that client goes, the pty keeps running
@@ -59,8 +64,24 @@ const BUS_KINDS = new Set(['terminal', 'sendByName', 'closeByName', 'focusByName
 const DETACHED_BUFFER_CHARS = 256 * 1024;
 /** First id given to a pty that outlived the previous host (main.ts numbers its own from 1). */
 const FOREIGN_BASE = 1_000_000;
+interface Size { cols: number; rows: number }
+/** A terminal size a page sent, or null when it is not one. */
+function asSize(x: unknown): Size | null {
+  const o = (x && typeof x === 'object' ? x : {}) as { cols?: unknown; rows?: unknown };
+  const cols = Number(o.cols), rows = Number(o.rows);
+  return Number.isInteger(cols) && Number.isInteger(rows) && cols >= 10 && cols <= 1000 && rows >= 2 && rows <= 500 ? { cols, rows } : null;
+}
+const VIEW_OPS = new Set(['host:watch', 'host:unwatch', 'host:take', 'host:release']);
 interface PtyRec {
   id: number; name: string; owner: Client | null; buffer: string;
+  /** Pages watching it: they receive the output, only the owner writes. */
+  viewers: Set<Client>;
+  /** The last output, replayed to a page that starts watching. */
+  tail: string;
+  /** The writer's size, and the one each watcher last had or asked for. */
+  size: Size; sizes: Map<Client, Size>;
+  /** The owner holds it because it took control, from `lender` (null: nobody to give it back to). */
+  taken: boolean; lender: Client | null;
   /** Taken back by name: the renderer's following pty:run (its opening command) must not be typed into the live session. */
   swallowRun: boolean;
   /** A pty from before this host started: main.ts does not know it, so the gateway drives it itself. */
@@ -76,23 +97,28 @@ class PtyRouter {
     const m = a[0] as { id?: number } | undefined;
     const rec = m && typeof m.id === 'number' ? this.ptys.get(m.id) : undefined;
     if (ch === 'pty:data' && rec) {
+      const data = String((a[0] as { data: string }).data);
+      rec.tail = (rec.tail + data).slice(-DETACHED_BUFFER_CHARS);
       if (rec.owner) this.toOne(rec.owner, ch, a);
-      else rec.buffer = (rec.buffer + String((a[0] as { data: string }).data)).slice(-DETACHED_BUFFER_CHARS);
+      else rec.buffer = (rec.buffer + data).slice(-DETACHED_BUFFER_CHARS);
+      for (const v of rec.viewers) this.toOne(v, ch, a);
       return;
     }
     if (ch === 'pty:exit' && rec) {
       if (rec.owner) this.toOne(rec.owner, ch, a);
+      for (const v of rec.viewers) this.toOne(v, ch, a);
       this.ptys.delete(rec.id);
       return;
     }
     this.toAll(ch, a);                       // a toast or focus intent raised while spawning
   }
   /** Ptys that survived a host restart: detached, with what they printed, until a client asks for them by name. */
-  addForeign(orphans: Array<{ pty: ProxyPty; rec: { sid: number; meta: Record<string, unknown>; tail: string } }>): void {
+  addForeign(orphans: Array<{ pty: ProxyPty; rec: { sid: number; meta: Record<string, unknown>; tail: string; cols: number; rows: number } }>): void {
     for (const { pty, rec } of orphans) {
       const id = FOREIGN_BASE + rec.sid;
       const name = typeof rec.meta.name === 'string' && rec.meta.name ? rec.meta.name : 'terminal';
-      this.ptys.set(id, { id, name, owner: null, buffer: rec.tail.slice(-DETACHED_BUFFER_CHARS), swallowRun: false, foreign: pty });
+      const tail = rec.tail.slice(-DETACHED_BUFFER_CHARS);
+      this.ptys.set(id, { ...this.fresh(id, name, null, { cols: rec.cols, rows: rec.rows }), buffer: tail, tail, foreign: pty });
       pty.onData((data) => this.route('pty:data', [{ id, data }]));
       pty.onExit(({ exitCode }) => this.route('pty:exit', [{ id, exitCode }]));
     }
@@ -101,11 +127,84 @@ class PtyRouter {
   /** A detached live pty this client may take back, or undefined. */
   adopt(c: Client, name: string): PtyRec | undefined {
     const rec = [...this.ptys.values()].find((r) => !r.owner && r.name === name);
-    if (rec) { rec.owner = c; rec.swallowRun = true; }
+    if (rec) { rec.owner = c; rec.swallowRun = true; rec.viewers.delete(c); rec.taken = false; rec.lender = null; }
     return rec;
   }
-  spawned(c: Client | null, id: unknown, name: string): void {
-    if (typeof id === 'number') this.ptys.set(id, { id, name, owner: c, buffer: '', swallowRun: false });
+  private fresh(id: number, name: string, owner: Client | null, size: Size): PtyRec {
+    return { id, name, owner, buffer: '', swallowRun: false, viewers: new Set(), tail: '', size, sizes: new Map(), taken: false, lender: null };
+  }
+  spawned(c: Client | null, id: unknown, name: string, size: Size = { cols: 80, rows: 24 }): void {
+    if (typeof id !== 'number') return;
+    /* Output printed before the spawn answered may already be there. */
+    this.ptys.set(id, this.fresh(id, name, c, size));
+  }
+  watch(c: Client, rec: PtyRec): { id: number; name: string; cols: number; rows: number; tail: string; control: boolean } {
+    if (rec.owner !== c) rec.viewers.add(c);
+    return { id: rec.id, name: rec.name, ...rec.size, tail: rec.tail, control: rec.owner === c };
+  }
+  private tellControl(c: Client, rec: PtyRec, control: boolean): void {
+    this.toOne(c, 'host:control', [{ id: rec.id, name: rec.name, control }]);
+  }
+  /** `c` becomes the only writer; whoever wrote until now watches. Returns the size to give the pty. */
+  take(c: Client, rec: PtyRec, asked: Size | null): Size | null {
+    const before = rec.owner;
+    if (before === c) return asked;
+    if (before) {
+      rec.viewers.add(before);
+      rec.sizes.set(before, rec.size);
+      this.tellControl(before, rec, false);
+    }
+    rec.viewers.delete(c);
+    rec.owner = c;
+    rec.lender = before;
+    rec.taken = true;
+    rec.buffer = '';
+    rec.swallowRun = false;
+    this.tellControl(c, rec, true);
+    return asked || rec.sizes.get(c) || null;
+  }
+  /** Give the pty, which has no writer now, back to whoever had it. Returns the size to give it again. */
+  private giveBack(rec: PtyRec): Size | null {
+    const back = rec.lender;
+    rec.owner = null;
+    rec.lender = null;
+    rec.taken = false;
+    if (!back) return null;
+    const size = this.take(back, rec, null);
+    rec.lender = null;
+    rec.taken = false;
+    return size;
+  }
+  /** `c` hands back the control it had taken and keeps watching. */
+  release(c: Client, rec: PtyRec): Size | null {
+    if (rec.owner !== c || !rec.taken) return null;
+    rec.viewers.add(c);
+    rec.sizes.set(c, rec.size);
+    return this.giveBack(rec);
+  }
+  /** `c` stops watching, handing back what it had taken. */
+  unwatch(c: Client, rec: PtyRec): Size | null {
+    const size = this.release(c, rec);
+    rec.viewers.delete(c);
+    rec.sizes.delete(c);
+    return size;
+  }
+  /** A page that does not write closed its own view of the pty: nothing will be given back to it. */
+  forget(c: Client, rec: PtyRec): void {
+    if (rec.owner === c) return;
+    rec.viewers.delete(c);
+    rec.sizes.delete(c);
+    if (rec.lender === c) rec.lender = null;
+  }
+  /** The owner said its size: remember it and tell the watchers, or keep a watcher's size for later. */
+  resized(c: Client, rec: PtyRec, size: Size): boolean {
+    if (rec.owner === c) {
+      rec.size = size;
+      for (const v of rec.viewers) this.toOne(v, 'host:size', [{ id: rec.id, ...size }]);
+      return true;
+    }
+    if (rec.viewers.has(c)) rec.sizes.set(c, size);
+    return false;
   }
   /** The live pty a bus request names (latest first). */
   byName(name: string): PtyRec | undefined {
@@ -116,8 +215,18 @@ class PtyRouter {
     const rec = this.get(id);
     return !rec || rec.owner === c;
   }
-  detach(c: Client): void {
-    for (const r of this.ptys.values()) if (r.owner === c) r.owner = null;
+  /** A page went away: nothing keeps a reference to it. Returns the ptys to resize for who got control back. */
+  detach(c: Client): Array<{ rec: PtyRec; size: Size }> {
+    const resize: Array<{ rec: PtyRec; size: Size }> = [];
+    for (const r of this.ptys.values()) {
+      if (r.lender === c) r.lender = null;
+      r.viewers.delete(c);
+      r.sizes.delete(c);
+      if (r.owner !== c) continue;
+      const size = this.giveBack(r);
+      if (size) resize.push({ rec: r, size });
+    }
+    return resize;
   }
   flush(rec: PtyRec): void {
     if (!rec.owner || !rec.buffer) return;
@@ -314,9 +423,19 @@ export class Gateway {
         return;
       }
       const event = { sender: c.wc, senderFrame: { url: 'aios-host://renderer/index.html' }, processId: 0, frameId: 0, returnValue: undefined as unknown, reply: (ch: string, ...a: unknown[]) => c.wc.send(ch, ...a) };
+      /* Watching is the one thing a page does with a pty it does not own. */
+      if (m.t === 'invoke' && VIEW_OPS.has(m.ch)) { this.viewOp(c, m.id, m.ch, m.a); return; }
       /* pty:write / resize / kill / run / cwd / record name a pty: only the client that owns it may drive it. */
       const ptyArg = m.ch.startsWith('pty:') ? (m.a[0] as { id?: unknown } | undefined) : undefined;
-      const ptyId = ptyArg && typeof ptyArg === 'object' ? ptyArg.id : typeof m.a[0] === 'number' ? m.a[0] : undefined;
+      /* A bare number names a pane only on these two families: elsewhere (a zoom factor) it is just a number. */
+      const byNumber = /^(pty|chatSkin):/.test(m.ch) && typeof m.a[0] === 'number';
+      const ptyId = ptyArg && typeof ptyArg === 'object' ? ptyArg.id : byNumber ? m.a[0] as number : undefined;
+      if (m.ch === 'pty:kill') { const rec = this.router.get(ptyId); if (rec) this.router.forget(c, rec); }
+      if (m.ch === 'pty:resize') {
+        const rec = this.router.get(ptyId);
+        const size = asSize(m.a[0]);
+        if (rec && size && !this.router.resized(c, rec, size)) return;   // a watcher's size waits for its turn
+      }
       if (m.ch !== 'pty:spawn' && ptyId !== undefined && !this.router.owns(c, ptyId)) {
         if (m.t === 'invoke') this.out(c, { t: 'res', id: m.id, ok: false, e: 'pty owned by another client' });
         return;
@@ -337,7 +456,31 @@ export class Gateway {
         (err) => this.out(c, { t: 'res', id, ok: false, e: String((err && err.message) || err) }),
       ).finally(() => { c.inflight--; });
     });
-    ws.on('close', () => { this.clients.delete(c); this.router.detach(c); c.wc.destroy(); });
+    ws.on('close', () => {
+      this.clients.delete(c);
+      for (const { rec, size } of this.router.detach(c)) this.resizePty(rec, size);
+      c.wc.destroy();
+    });
+  }
+
+  /** host:watch / host:unwatch / host:take, on the pty whose id is the first argument. */
+  private viewOp(c: Client, reqId: number, ch: string, a: unknown[]): void {
+    const rec = this.router.get(a[0]);
+    if (!rec) { this.out(c, { t: 'res', id: reqId, ok: false, e: 'no such terminal' }); return; }
+    let v: unknown = true;
+    if (ch === 'host:watch') v = this.router.watch(c, rec);
+    else {
+      const size = ch === 'host:take' ? this.router.take(c, rec, asSize(a[1])) : ch === 'host:release' ? this.router.release(c, rec) : this.router.unwatch(c, rec);
+      if (size) this.resizePty(rec, size);
+    }
+    this.out(c, { t: 'res', id: reqId, ok: true, v });
+  }
+
+  /** Give the pty the size of whoever writes now, and tell the watchers. */
+  private resizePty(rec: PtyRec, size: Size): void {
+    if (rec.foreign) rec.foreign.resize(size.cols, size.rows);
+    else ipcMain.emit('pty:resize', { sender: this.router.wc }, { id: rec.id, ...size });
+    if (rec.owner) this.router.resized(rec.owner, rec, size);
   }
 
   /** The pty requests the gateway answers itself: the opening command of a pty taken back (never typed
@@ -395,7 +538,7 @@ export class Gateway {
         case 'terminal': {
           this.bridge.nextMeta = { name, cmd: p.cmd };
           const id = call('pty:spawn', { cols: 140, rows: 40, cmd: p.cmd, cwd: p.cwd, name, bus: p.bus === true }) as number;
-          this.router.spawned(null, id, name || 'terminal');
+          this.router.spawned(null, id, name || 'terminal', { cols: 140, rows: 40 });
           /* The renderer runs the command once the terminal is sized; give the shell time to start. */
           setTimeout(() => { void call('pty:run', { id, cmd: p.cmd }); }, 2000);
           console.log(`[host] bus: opened "${name}" headless (pty ${id})`);
@@ -430,11 +573,12 @@ export class Gateway {
       return;
     }
     this.bridge.nextMeta = { name, cmd: (opts as { cmd?: unknown }).cmd };
+    const size = asSize(opts) || { cols: 80, rows: 24 };
     const h = ipcMain.handlers.get('pty:spawn');
     if (!h) { this.out(c, { t: 'res', id: reqId, ok: false, e: "No handler registered for 'pty:spawn'" }); return; }
     c.inflight++;
     Promise.resolve().then(() => h({ ...event, sender: this.router.wc }, ...a)).then(
-      (v) => { this.router.spawned(c, v, name); this.out(c, { t: 'res', id: reqId, ok: true, v }); },
+      (v) => { this.router.spawned(c, v, name, size); this.out(c, { t: 'res', id: reqId, ok: true, v }); },
       (err) => this.out(c, { t: 'res', id: reqId, ok: false, e: String((err && err.message) || err) }),
     ).finally(() => { c.inflight--; });
   }
@@ -702,7 +846,7 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
     return html
       .replace(/(<script src="csp-report\.js"><\/script>)/, `$1\n${inject}`)
       .replace('</head>', `${FAVICON}\n</head>`)
-      .replace(/(<script src="app\.js"><\/script>)/, '$1\n<script src="/web/after-app.js"></script>\n<script src="/web/jarvis.js"></script>');
+      .replace(/(<script src="app\.js"><\/script>)/, '$1\n<script src="/web/after-app.js"></script>\n<script src="/web/watch.js"></script>\n<script src="/web/jarvis.js"></script>');
   }
 
   /** Facts the page needs synchronously at load (app.js reads glassShell.platform on its first line). */
