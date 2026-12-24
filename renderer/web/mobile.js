@@ -807,11 +807,12 @@
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/(\*\*|__|~~)(.+?)\1/g, '$2').replace(/(^|[^*])\*([^*]+)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1').trim();
 
-  function renderNote(md) {
+  function renderNote(md, onTick) {
     const out = [];
-    const body = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
-    for (const raw of body.split(/\r?\n/)) {
-      const line = raw.replace(/\s+$/, '');
+    const lines = md.split('\n');
+    const front = /^---\r?\n[\s\S]*?\r?\n---\r?\n/.exec(md);
+    for (let i = front ? front[0].split('\n').length - 1 : 0; i < lines.length; i++) {
+      const line = lines[i].replace(/\s+$/, '');
       if (!line.trim() || /^\s*(---|\*\*\*)\s*$/.test(line) || /^\s*>/.test(line)) continue;
       let m;
       if (/^#\s+/.test(line)) continue;                                      // the note's own title: the header says the day
@@ -820,7 +821,8 @@
       if ((m = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/.exec(line))) {
         const done = m[1] !== ' ';
         const row = el('label', 'm-task' + (done ? ' done' : ''));
-        const box = document.createElement('input'); box.type = 'checkbox'; box.checked = done; box.disabled = true;
+        const box = document.createElement('input'); box.type = 'checkbox'; box.checked = done;
+        box.addEventListener('change', () => onTick(i, box.checked));
         row.append(box, el('span', null, plain(m[2])));
         out.push(row); continue;
       }
@@ -828,6 +830,17 @@
       out.push(el('p', null, plain(line)));
     }
     return out;
+  }
+
+  /** Writes one tick into the note. The host merges it with whatever a session wrote since we read. */
+  async function tick(file, content, index, checked) {
+    const lines = content.split('\n');
+    lines[index] = lines[index].replace(/\[[ xX]\]/, checked ? '[x]' : '[ ]');
+    for (const b of $('m-today-note').querySelectorAll('input')) b.disabled = true;   // one write at a time
+    let ok = false;
+    try { ok = !!(await ipc.invoke('fs:saveMerged', file, content, lines.join('\n'))).ok; } catch { /* said below */ }
+    await loadToday();
+    if (!ok) $('m-today-note').prepend(el('p', 'm-empty', 'La case n’a pas été enregistrée, la note a changé ou l’hôte ne répond pas. Réessaie.'));
   }
 
   async function loadToday() {
@@ -840,7 +853,7 @@
       const file = [roots.vault, '01 - calendar', `${d.getFullYear()}-${pad(d.getMonth() + 1)}`, `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.md`].join(sep);
       const r = await ipc.invoke('fs:read', file);
       if (!r || typeof r.content !== 'string') { box.replaceChildren(el('p', 'm-empty', 'Pas encore de note pour aujourd’hui — lance « Planifier ma journée » dans Actions.')); return; }
-      box.replaceChildren(...renderNote(r.content));
+      box.replaceChildren(...renderNote(r.content, (i, checked) => void tick(file, r.content, i, checked)));
     } catch {
       box.replaceChildren(el('p', 'm-empty', 'Hôte injoignable.'));
     }

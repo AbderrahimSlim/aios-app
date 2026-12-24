@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session, n
 import { typedLine } from './typedLine';
 import { fitToWorkArea } from '../core/windowFit';
 import { decideSave } from '../core/saveMerge';
+import { replaceFile } from '../core/replaceFile';
 import { quoteFor } from '../core/spawnShell';
 import { registerBoardScheme, installBoardProtocol, guardBoardNavigation, listBoards } from './boards';   // #91
 import { startHitServer, writeHostileBoard, judgeProbe, recordRequests, sleep, type HitServer, type HostileFixture } from './boardProbe';   // #91 smoke gate
@@ -2176,7 +2177,7 @@ ipcMain.handle('fs:saveMerged', (_e, relOrAbs: string, base: string, mine: strin
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     const tmp = abs + '.glass-tmp';
     fs.writeFileSync(tmp, d.write);
-    fs.renameSync(tmp, abs);
+    replaceFile(tmp, abs);
     return { ok: true, content: d.write, merged: d.write !== mine, copy };
   } catch { return { ok: false }; }
 });

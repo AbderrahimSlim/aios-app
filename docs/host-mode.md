@@ -144,8 +144,8 @@ app**: on the host, `npm run host -- pair`, type the code; pairing returns to `/
 
 - **Four tabs:** Jarvis (the same panel as the desktop, full screen, the orb toggles the mic) ·
   Actions (the cockpit's shortcuts: launch the primary, resume, `/today` `/close-session` `/close-day`,
-  tasks for agents, an agent, a skill, a command, ingest, a named session) · Today (today's daily note,
-  read only; ask Jarvis to tick a task) · Sessions (the host's terminals, plus the sessions registered in
+  tasks for agents, an agent, a skill, a command, ingest, a named session) · Today (today's daily note;
+  tapping a task ticks it, merged with what a session wrote meanwhile) · Sessions (the host's terminals, plus the sessions registered in
   `~/.claude/sessions/` elsewhere, e.g. VS Code, shown but not openable). *Cockpit* opens the full UI.
 - **Session screen:** every shortcut launches exactly what the cockpit launches (`claude --name <name>
   '<prompt>'` in a host terminal) and opens it here. **Chat** by default: the cockpit's own chat skin
