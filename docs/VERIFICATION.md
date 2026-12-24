@@ -38,8 +38,9 @@ Liens symboliques sous Windows, ignorés par décision de l'opérateur du 2026-1
 | R-7 | Wall-E / Jarvis vocal (micro, réponse, outils) | pas de test : exige clés Gradium, micro et nœud ; l'hôte de test coupe Jarvis |
 | R-8 | Fermer une session depuis `/m` (« Clôturer une session ») et geste retour | pas de test : exige une session Claude vivante |
 | R-9 | Un terminal se suit en direct sur un second écran : lecture seule, « Prendre la main », « Reprendre », retour à la fermeture, et depuis `/m` | `e2e/r-9-spectateurs.spec.js` |
+| R-10 | Galaxie du coffre : notes et liens comptés, recherche, ouverture d’une note | `e2e/r-10-galaxie.spec.js` |
 
-Couverture : 6/9 parcours recensés (3 sans test, avec leur raison). Non recensés : explorateur de fichiers, routines, App de bureau (Electron).
+Couverture : 7/10 parcours recensés (3 sans test, avec leur raison). Non recensés : explorateur de fichiers, routines, App de bureau (Electron).
 
 ## Parcours
 
@@ -52,6 +53,7 @@ Couverture : 6/9 parcours recensés (3 sans test, avec leur raison). Non recens�
 - **R-7** : je parle à Wall-E, il répond et agit (non testé : Jarvis, Gradium et micro requis).
 - **R-8** : sur `/m`, je clôture une session et le geste retour referme la vue (non testé : session Claude vivante requise).
 - **R-9** : un terminal ouvert sur un écran, je le suis en direct sur un autre sans pouvoir y taper ; je prends la main, le premier est prévenu et peut la reprendre ; quand le second ferme, le premier la retrouve.
+- **R-10** : j'ouvre la galaxie du coffre, je vois le nombre de notes et de liens ; je cherche une note, Entrée l'ouvre.
 
 ## Checklist déclenchée par le diff
 

@@ -16,6 +16,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { DeviceStore, parseCookies } from './auth';
 import { FakeWebContents, ipcMain, setBroadcast } from './electronShim';
 import { ProxyPty, PtyBridge } from './ptyBridge';
+import { buildGalaxy } from './galaxy';
 import { NodeBroker } from './nodes';
 import { asClientMsg, decode, encode, HostMsg, LIMITS, PROTOCOL_VERSION } from './protocol';
 import { listSessions, safeHost, safeNext } from './mobile';
@@ -324,6 +325,11 @@ export class Gateway {
        the host's own terminals, each marked free / this client's / held by another page. */
     ipcMain.handle('host:sessions', () => listSessions());
     ipcMain.handle('host:ptys', (e: { sender: unknown }) => this.router.listFor(e.sender));
+    ipcMain.removeHandler('host:galaxy');   // a second gateway in one process (tests) takes it over
+    ipcMain.handle('host:galaxy', async () => {
+      const root = (await import('../main/aios')).vaultRoot();   // loaded late: after the electron shim
+      return root ? buildGalaxy(root) : { nodes: [], links: [], truncated: false };
+    });
   }
 
   /** Live ptys and whether a client is attached (for the CLI and health). */
@@ -846,7 +852,7 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
     return html
       .replace(/(<script src="csp-report\.js"><\/script>)/, `$1\n${inject}`)
       .replace('</head>', `${FAVICON}\n</head>`)
-      .replace(/(<script src="app\.js"><\/script>)/, '$1\n<script src="/web/after-app.js"></script>\n<script src="/web/watch.js"></script>\n<script src="/web/jarvis.js"></script>');
+      .replace(/(<script src="app\.js"><\/script>)/, '$1\n<script src="/web/after-app.js"></script>\n<script src="/web/watch.js"></script>\n<script src="/web/galaxy.js"></script>\n<script src="/web/jarvis.js"></script>');
   }
 
   /** Facts the page needs synchronously at load (app.js reads glassShell.platform on its first line). */

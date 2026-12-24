@@ -62,6 +62,11 @@ Only the owner writes. "Prendre la main" (`host:take`) moves control, gives the 
 and tells the previous owner, which can take it back. Closing the view, or losing the connection, gives
 control back to who had it. The view is a raw terminal (`renderer/web/watch.js`), not the chat view; app.js is untouched.
 
+## Vault galaxy
+
+The toolbar's graph button draws the vault (`host:galaxy`, read only): a dot per note, a line per
+`[[wikilink]]`, a colour per folder; search, then click or Enter to open. `logs/` and backups are left out.
+
 ## Sessions outlive the host
 
 Ptys live in a separate **session supervisor** (`src/host/supervisor.ts`), started detached by the host
