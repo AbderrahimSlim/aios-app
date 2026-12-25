@@ -54,7 +54,7 @@ contextBridge.exposeInMainWorld('glassShell', {
     return ipcRenderer.invoke('fs:grantDropped', paths);
   },
   addFolderPath: (p: string): Promise<string | { refused: string; path: string } | null> => ipcRenderer.invoke('fs:addFolderPath', p),
-  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
+  ptySpawn: (opts: { cols: number; rows: number; cmd?: string; cwd?: string; name?: string; noProfile?: boolean; bus?: boolean; mustCwd?: boolean }): Promise<number> => ipcRenderer.invoke('pty:spawn', opts),
   /* App self-update. `updater.ts` has emitted on `shell:updater` since it was written and
      NOTHING listened — its own comment called the renderer surface a "future" one. These
      three lines are that surface's whole cost. */
@@ -86,7 +86,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   chatWhere: (sessionId: string | null): Promise<{ cwd: string | null; branch: string | null; changes: number }> => ipcRenderer.invoke('chat:where', sessionId),
   /* The chat composer's slash popup: the rows for what is in the box (built-in, project, user and plugin commands, ranked), [] for no popup. */
   slashCommands: (cwd: string | null, text: string): Promise<SlashCommand[]> => ipcRenderer.invoke('slashCommands:list', cwd, text),
-  chatBusFrom: (text: string): Promise<{ from: string } | null> => ipcRenderer.invoke('chat:busFrom', text),
+  chatBusFrom: (text: string, ts?: string): Promise<{ from: string } | null> => ipcRenderer.invoke('chat:busFrom', text, ts),
   chatMention: (sessionId: string | null, before: string): Promise<{ start: number; rows: { path: string; dir: boolean }[] } | null> => ipcRenderer.invoke('chat:mention', sessionId, before),
   /* An image pasted or dragged from a browser has no path: main saves the bytes to a temp file it names and returns that
      path (null when refused: not a png/jpeg/gif/webp, empty, or too big). The renderer inserts the path in the box. */
@@ -100,6 +100,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   sessionIsLive: (sessionId: string): Promise<boolean> => ipcRenderer.invoke('session:isLive', sessionId),
   ptyResize: (id: number, cols: number, rows: number) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   ptyKill: (id: number) => ipcRenderer.send('pty:kill', { id }),
+  /** The terminals main still runs, for a page that came back after its process died (main/viewRecovery.ts). */
+  ptyLive: (): Promise<Array<{ id: number; pid: number; name: string; cmd: string; cwd: string; modes: string; tail: string }>> => ipcRenderer.invoke('pty:live'),
   onPtyData: (cb: (m: { id: number; data: string }) => void) => ipcRenderer.on('pty:data', (_e, m) => cb(m)),
   onPtyExit: (cb: (m: { id: number; exitCode: number }) => void) => ipcRenderer.on('pty:exit', (_e, m) => cb(m)),
   // panel bridge: panel iframe ⇄ main PanelHost
@@ -107,6 +109,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   onPanelPost: (cb: (msg: unknown) => void) => ipcRenderer.on('panel:post', (_e, m) => cb(m)),
   // shell intents: main → renderer (open terminals, files, ask modal, toasts)
   onIntent: (cb: (m: { kind: string; [k: string]: unknown }) => void) => ipcRenderer.on('shell:intent', (_e, m) => cb(m)),
+  /** The page's script ran to the end, so its intent handler exists: the bus may hand it requests (main/viewHealth). */
+  viewReady: (): void => ipcRenderer.send('shell:viewReady'),
   /** The tab groups, for the menu bar icon's menu (macOS): [{ name, color, members: session names }]. */
   menuBarGroups: (groups: unknown): void => ipcRenderer.send('menuBar:groups', groups),
   /* Ask panel destinations (a live session, an agent) — the same inbox request the quick bar writes. */
@@ -217,6 +221,8 @@ contextBridge.exposeInMainWorld('glassShell', {
   designerRead: (relPath: string): Promise<{ description: string; body: string } | null> => ipcRenderer.invoke('designer:read', relPath),
   designerBrief: (req: { kind: string; fields: { name: string; description: string; keywords?: string; tier?: string; body: string }; mode: string; templatePath?: string; targetPath?: string }): Promise<string> => ipcRenderer.invoke('designer:brief', req),
   shellConfig: (): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:config'),
+  protectedOpen: (): Promise<{ cmd: string; cwd: string; asksTrust?: boolean } | { refused: true; why: string }> => ipcRenderer.invoke('protected:open'),
+  protectedReopen: (cmd: string): Promise<{ cmd: string; cwd: string } | { refused: true; why: string; unknown?: true } | null> => ipcRenderer.invoke('protected:reopen', cmd),
   nameHolder: (cmd: string): Promise<{ name: string; pid: number } | null> => ipcRenderer.invoke('shell:nameHolder', cmd),
   quickBarStatus: (): Promise<{ available: boolean; shortcut: string; held: string; ok: boolean }> => ipcRenderer.invoke('quickBar:status'),
   setSetting: (key: string, value: unknown): Promise<{ claudeCmd: string; showHints: boolean; showNudges: boolean }> => ipcRenderer.invoke('shell:setSetting', key, value),
@@ -240,6 +246,9 @@ contextBridge.exposeInMainWorld('glassShell', {
   addFrequent: (task: { label: string; kind: string; target: string; hint?: string; assignment?: string }): Promise<unknown[]> => ipcRenderer.invoke('aios:addFrequent', task),
   removeFrequent: (id: string): Promise<unknown[]> => ipcRenderer.invoke('aios:removeFrequent', id),
   setAutoUpdates: (on: boolean): Promise<boolean> => ipcRenderer.invoke('shell:setAutoUpdates', on),
+  countStatus: (): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:status'),   // #366
+  countSet: (on: boolean): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:set', on === true),
+  countClosed: (): Promise<{ on: boolean; ask: boolean; dnt: boolean }> => ipcRenderer.invoke('count:closed'),
   permissionModes: (): Promise<string[]> => ipcRenderer.invoke('claude:permissionModes'),
   frameworkPath: (): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:frameworkPath'),
   setFrameworkPath: (v: string): Promise<{ value: string; resolved: string; source: string }> => ipcRenderer.invoke('shell:setFrameworkPath', v),
@@ -254,6 +263,7 @@ contextBridge.exposeInMainWorld('glassShell', {
   aiosSkillThemes: (): Promise<{ themes: { id: string; title: string; intro: string; groups: { title: string; skills: { name: string; when: string; also: string; path: string; active: boolean }[] }[] }[]; total: number }> => ipcRenderer.invoke('aios:skillThemes'),
   aiosPlugins: (): Promise<{ catalog: unknown[]; installed: unknown[]; marketplaces: unknown[] }> => ipcRenderer.invoke('aios:plugins'),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url),
+  openCommunity: (): Promise<boolean> => ipcRenderer.invoke('shell:openCommunity'),   // #367
   sessionSignal: (pid: number, sig: string): Promise<boolean> => ipcRenderer.invoke('session:signal', { pid, sig }),
   notesGet: (name: string): Promise<{ t: string; ts: number }[]> => ipcRenderer.invoke('notes:get', name),
   notesCounts: (): Promise<Record<string, number>> => ipcRenderer.invoke('notes:counts'),
@@ -295,5 +305,10 @@ contextBridge.exposeInMainWorld('glassShell', {
   fsUnwatchFile: (p: string): Promise<void> => ipcRenderer.invoke('fs:unwatchFile', p),
   fsUnwatchAll: (): Promise<void> => ipcRenderer.invoke('fs:unwatchAll'),
   onFileChanged: (cb: (m: { path: string }) => void) => ipcRenderer.on('shell:fileChanged', (_e, m) => cb(m)),
+  /* Contract 5: a local image in a note a SESSION opened, as the checked file's bytes, or null when
+     a request for it would not pass the note's own checks. */
+  busImageBytes: (p: string): Promise<{ bytes: Uint8Array; type: string } | null> => ipcRenderer.invoke('bus:imageBytes', p),
+  /** Contract 5: before "Open to edit", main checks the real file is still the one shown; null if not. */
+  busRecheckSnapshot: (token: string): Promise<{ real: string } | { reason: 'old' | 'changed' }> => ipcRenderer.invoke('bus:recheckSnapshot', token),
   onRootsChanged: (cb: (m: { framework: string; vault: string }) => void) => ipcRenderer.on('shell:rootsChanged', (_e, m) => cb(m)),
 });

@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentNamesIn, latestAgentName, pickResume, isSafeSessionId, staleResumeName, type ResumeCandidate } from '../core/resumeTarget';
+import { agentNamesIn, latestAgentName, pickResume, isSafeSessionId, staleResumeName, type ResumeCandidate } from '@the-aios/surface-core/resumeTarget';
 import { parseRequest, buildResumeCmd, buildSpawnCmd } from '../core/commandBus';
 
 const rec = (name: string, sid = 's1') =>
@@ -104,7 +104,7 @@ test('a WRITTEN but unrecognised verb is refused, not defaulted to spawn', () =>
 });
 
 test('every known verb survives a round trip, case-insensitively', () => {
-  for (const v of ['spawn', 'kill', 'send', 'resume']) {
+  for (const v of ['spawn', 'kill', 'send', 'resume', 'open']) {
     assert.equal(parseRequest(`{"action":"${v.toUpperCase()}","name":"w","prompt":"p"}`)?.action, v);
   }
 });
@@ -243,4 +243,13 @@ test('A resume launches only while the transcript still answers to the name aske
   assert.equal(staleResumeName(tail, 'amplifier-substack'), 'amplifier-writer', 'the stale name is refused, naming the current one');
   assert.equal(staleResumeName(tail, 'Amplifier-Writer'), '', 'the current name launches (case-insensitive)');
   assert.equal(staleResumeName('no names here', 'x'), '', 'nothing to compare: the index match stands');
+});
+
+test('resume passes the session name, so a login-switch reopen titles its new Remote Control session (19 Dec 2026)', () => {
+  assert.equal(
+    buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: 'ali-mini' }),
+    "claude --resume 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222' --name 'ali-mini'");
+  assert.equal(buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: '  ' }),
+    "claude --resume 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222'");
+  assert.match(buildResumeCmd('claude', 'xxxx1111-x1x1-4x1x-8x1x-xxxx11112222', { name: 'cio-2', prompt: 'reopen' }), /--name 'cio-2' 'reopen'$/);
 });

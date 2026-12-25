@@ -1107,6 +1107,26 @@ window.addEventListener('focus', refreshSalutes);
    Focus is the right trigger because every path that changes a connector leaves this window: a
    guided session in a pane, a terminal, a browser consent screen. Coming back IS the signal. */
 window.addEventListener('focus', () => void refreshConnectors());
+/* ── #199: Open a protected session ── one button in the Running card. The session is for something the operator does not trust:
+   the framework prepares its folder and its rules (main/protectedSession), the App starts it there. The other sessions are not
+   touched, and closing it is all there is to do. A live one is revealed instead of opening a second; a restored tab that was
+   never reopened is closed, the new session replaces it. With no answer from the framework nothing opens, and it says so. */
+const PROTECTED_TOAST_MS = 10000;   // a sentence to act on, not a glance
+const TRUST_TOAST_MS = 30000;   // Claude Code's question waits for as long as they take
+let openingProtected = false;
+async function openProtected() {
+  const live = [...panes.entries()].find(([, p]) => p.kind === 'term' && p.name === 'protected' && !p.exited);
+  if (live) { setActive(live[0]); return; }
+  if (openingProtected) return;
+  openingProtected = true;
+  try {
+    const l = await window.glassShell.protectedOpen().catch(() => null);
+    if (!l || l.refused) { toast(l && l.why ? t('protected.failedWhy', { why: l.why }) : t('protected.failed'), PROTECTED_TOAST_MS); return; }
+    for (const [id, p] of [...panes.entries()]) if (p.kind === 'restore' && p.name === 'protected') closePane(id);
+    const id = await createPane({ name: 'protected', cmd: l.cmd, cwd: l.cwd, mustCwd: true });
+    if (id != null && l.asksTrust) toast(t('protected.trust'), TRUST_TOAST_MS);
+  } finally { openingProtected = false; }
+}
 
 function pbtn(parent, { emoji, label, key, val, onClick, accent }) {
   const b = el('button', 'pbtn' + (accent ? ' accent' : ''));
@@ -2362,6 +2382,14 @@ function renderPulseRunning(m) {
     for (const [tid, p] of inOrder) { const r = terminalRow(tid, p); feedMark(r, 'term', tid); runIntoGroups(tid, r); }
     if (!terms.length) box.appendChild(el('div', 'psubempty', t('pulse.noTerminals')));
   });
+  /* #199: Open a protected session, last in the card. Only with a framework that can (0.8.27 or later). The card is rebuilt
+     every 2 s, so it acts on the PRESS, as the hidden-sessions toggle does; the keyboard still clicks. */
+  if (data.protectedSession) {
+    const b = pbtn(R, { emoji: 'shield', label: t('protected.open'), onClick: () => { if (b.csPressed) { b.csPressed = false; return; } void openProtected(); } });
+    b.type = 'button';
+    b.title = t('protected.openTip');
+    b.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; e.preventDefault(); b.csPressed = true; void openProtected(); });
+  }
   feedPrime('sess', 'term');
   // close-all is only offered when there's something to close (Glass hides it at 0)
   const cab = document.getElementById('railCloseAll');
@@ -2918,6 +2946,10 @@ let restoreQuitting = false;
 let restoreTimer = 0;
 let restorePending = null;
 let restoreSeq = 0;
+/* Resolves true when this page started while main still ran terminals and mounted a tab on each (adoptLivePtys): the page
+   came back after its process died. The launch offer then has nothing to offer for those. Declared here for the same
+   temporal-dead-zone reason as the rest of this state. */
+let liveAdoption = Promise.resolve(false);
 /* Read ONCE, at load, before any pane can exist. Every change in this run overwrites the store
    with THIS run's sessions, so the offer has to be made from a copy taken before that happens. */
 const restoreOnLaunch = (() => {
@@ -3026,6 +3058,11 @@ const active = { main: null, term: null };
    switches when they choose. 'follow' restores the old behaviour. */
 let BUS_FOCUS = 'stay';
 const busBackground = (m) => !!(m && m.background) && BUS_FOCUS !== 'follow';
+/* Contract 5's `open` never takes the screen from someone typing ANYWHERE in the App (a note of their
+   own included, not only a session), and the 'follow' preference does not apply to it. */
+let lastKeyAt = 0;
+document.addEventListener('keydown', () => { lastKeyAt = Date.now(); }, true);
+const openBehind = (o) => !!(o && (o.background || Date.now() - lastKeyAt < 8000));
 /* An agent opened or messaged this pane behind the operator's back. ONE marker for "something
    happened here you have not seen": #45's bold tab name, rather than a second dot beside the
    status dot. A session put to work goes busy (amber) right away, and when it finishes unseen the
@@ -4880,10 +4917,17 @@ async function ensurePersonalized(cmd) {
   return false;
 }
 
-async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false } = {}) {
+async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, background = false, noProfile = false, bus = false, mustCwd = false } = {}) {
   // the Setup tab's own fix buttons pass bypassReady — they ARE the remedy
   if (!bypassReady && !(await ensureRunnable(cmd))) return null;
   if (!bypassReady && !(await ensurePersonalized(cmd))) return null;
+  /* #199: a session that started protected is reopened protected, whichever button, tab or message reopens it. Every start goes
+     through here, so this is the one place that puts the folder and the flags back. */
+  if (cmd && !mustCwd) {
+    const l = await window.glassShell.protectedReopen(cmd).catch(() => (/(?:^|\s)--resume\s/.test(cmd) ? { refused: true, unknown: true } : null));   // no answer is not a yes
+    if (l && l.refused) { toast(t(l.unknown ? 'protected.unknownReopen' : 'protected.failedReopen') + (l.why ? ' ' + l.why : ''), PROTECTED_TOAST_MS); return null; }
+    if (l) { cmd = l.cmd; cwd = l.cwd; mustCwd = true; }
+  }
   /* Issue 95: never start a second session under a name a live process outside the App
      already holds. Two sessions with one name make the bus refuse both, and the copy reruns the
      startup routine. A holder inside the App is each caller's to reveal (byName). */
@@ -4893,6 +4937,51 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   }
   const el = document.createElement('div');
   el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  // cwd powers "open terminal here"; main validates it against the allowed roots and
+  // falls back to the framework root. It was accepted there and silently dropped here.
+  // `name` travels as data, not smuggled inside the command string — see termEnv().
+  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
+     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
+  let oscPane = null;
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
+  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus, mustCwd }).catch((e) => { if (mustCwd) return null; throw e; });
+  if (id == null) { term.dispose(); toast(t('protected.failed'), PROTECTED_TOAST_MS); return null; }
+  oscPane = id;
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: mustCwd || paneIsClaude(cmd), plainShell: !mustCwd && !paneIsClaude(cmd), bornAt: Date.now() };
+  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
+     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);   // any pane is a split drop target
+  const snap = background ? snapshotFocus() : null;
+  homePane(id, p, { fresh: !background });
+  // raw tty fills the pane — type straight into the session; drag with the mouse
+  // to select, which copies to the clipboard (xterm-native, no composer bar).
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  setActive(id);
+  fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
+  if (snap) { restoreFocus(snap, id); markActivity(id); }
+  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
+     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
+     the command before this point ran it at 80×24 and then resized underneath it, which is
+     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
+  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+  wireTermPane(id, p, { el, twrap, cwd });
+  paintRunning(); // reflect the new terminal in the RUNNING card immediately
+  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
+  return id;
+}
+
+/* THE ONE PLACE AN XTERM IS BUILT, with the fit addon on it (termClipboard.test counts this). createPane opens every
+   terminal through it; split out of createPane so a terminal can also be mounted on a pty that already exists. */
+function newTerminal() {
   const term = new Terminal({
     // Apple Color Emoji last: the statusline is full of emoji (📁 🌿 ⚡ 👤) and none of the
     // mono faces carry them, so without a fallback they render as a substitute glyph of the
@@ -4922,28 +5011,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  // cwd powers "open terminal here"; main validates it against the allowed roots and
-  // falls back to the framework root. It was accepted there and silently dropped here.
-  // `name` travels as data, not smuggled inside the command string — see termEnv().
-  /* Claude Code's own status (OSC 7501). Registered BEFORE the pty exists so no early
-     escape can reach the parser unhandled; the pane id is filled in once the spawn returns. */
-  let oscPane = null;
-  term.parser.registerOscHandler(7501, (data) => programStatusOsc(oscPane, data));
-  const id = await window.glassShell.ptySpawn({ cols: 80, rows: 24, cmd, cwd, name, noProfile, bus });
-  oscPane = id;
-  const tab = makeTab(id, name, 'term');
-  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd, cwd: cwd || '', isSession: paneIsClaude(cmd), plainShell: !paneIsClaude(cmd), bornAt: Date.now() };
-  /* plainShell: launched as a shell, not as claude (#261, from the review). Decided here, by the launch, so a session the operator
-     later starts by hand in it is still the operator's shell, whichever path binds it (adoptUnidentified or the title listener). */
-  panes.set(id, p);
-  attachPaneDropTarget(p, id);   // any pane is a split drop target
-  const snap = background ? snapshotFocus() : null;
-  homePane(id, p, { fresh: !background });
-  // raw tty fills the pane — type straight into the session; drag with the mouse
-  // to select, which copies to the clipboard (xterm-native, no composer bar).
-  const twrap = document.createElement('div'); twrap.className = 'twrap';
-  el.append(twrap);
-  term.open(twrap);
+  return { term, fit };
+}
+
+/* What a terminal needs once it is open in its pane: the GPU renderer, the texture-atlas upkeep and the Unicode 11 widths. */
+function termDisplay(p, term) {
   // GPU renderer. xterm's DEFAULT is the DOM renderer, which draws every cell as spans: it
   // ignores devicePixelRatio (hence the soft, low-res look next to Antigravity's terminal)
   // and repaints a frame behind, which is the "mega lag" where a click's result appears late.
@@ -5017,17 +5089,11 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
       term.unicode.activeVersion = '11';
     }
   } catch { /* keep the default tables rather than failing to open a terminal */ }
-  setActive(id);
-  fit.fit();
-  ensureTermRoom(id, p);
-  pushPtyGeom(id, p);
-  // sized against the real pane (the TUI must start at its true geometry), now hand the view back
-  if (snap) { restoreFocus(snap, id); markActivity(id); }
-  /* ONLY NOW run the opening command. Everything above establishes the real geometry — fit
-     measures the pane, ensureTermRoom may grow the dock, pushPtyGeom tells the pty. Launching
-     the command before this point ran it at 80×24 and then resized underneath it, which is
-     what garbled the `claude --resume` picker. A TUI must never be started at a lie. */
-  if (cmd) void window.glassShell.ptyRun(id, cmd).then((ok) => { if (ok === false && CONTROL_CHAR.test(String(cmd))) toast(t('run.refusedControl')); });   // main refused it (pty:run): say so, never an unexplained empty pane
+}
+
+/* Everything a mounted terminal listens to: its keys, its size, drops, typing, links and the session title. Its pty is `id`. */
+function wireTermPane(id, p, { el, twrap, cwd }) {
+  const { term, fit } = p;
   term.attachCustomKeyEventHandler((e) => {
     /* ⌘\ — split / unsplit the focused zone. Deliberately NOT in the ⌘⌥G family: this is a
        workbench gesture, and ⌘\ is what a terminal user already reaches for (iTerm, VS Code).
@@ -5116,7 +5182,7 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      the drag over the tab for a moment switches to it, so the operator can drop into its pane instead (0.17). */
   attachDropZone(p.tab, (paths) => { if (panes.get(id) === p && !p.exited) { dropPathsInto(id, p, paths); setActive(id); } }, { accept: () => panes.get(id) === p && !p.exited });
   attachTabDragDwell(p.tab, id);
-  term.onData((d) => { noteOperatorKeys(p, d); window.glassShell.ptyWrite(id, d); });
+  term.onData((d) => { noteVimMode(p); noteOperatorKeys(p, d); watchCaretClear(p, d); window.glassShell.ptyWrite(id, d); });   // #389: the mode before the key, and a box emptied after it
   attachPathLinks(term, cwd, id);
   attachUrlLinks(term);
   /* The session tells us its own name through the tty title. */
@@ -5191,9 +5257,6 @@ async function createPane({ name = 'terminal', cmd, cwd, bypassReady = false, ba
      saw only the single word its right-click selected and "Copy as plain text" copied that word.
      Plain-text copy lives on the session TAB as "Copy last answer", read from the transcript —
      no selection needed. A plain terminal keeps select-to-copy. */
-  paintRunning(); // reflect the new terminal in the RUNNING card immediately
-  void chatSkinMaybeDefault(id, p);   // claudeView: a new Claude session opens in the view the operator chose in Settings
-  return id;
 }
 
 /* Type text into a pty and THEN submit, as two writes. Claude Code turns on bracketed paste:
@@ -5212,8 +5275,16 @@ const BUS_COMPOSE_STALE_MS = 3 * 60 * 1000;
 /* Terminal-generated replies arrive through the same onData as keys: focus in/out, cursor-position and
    device-attribute reports, mode reports, OSC answers, mouse reports. None of them is the operator writing. */
 const TERM_REPLY = /\x1b\[[IO]|\x1b\[\d+;\d+R|\x1b\[[?>][\d;]*c|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}/g;
+/* Keys that move the caret in a prompt without typing (#386): arrows (plain, modified, application mode), Home and End in every
+   form xterm sends, Ctrl-A/B/E/F, and Alt/Option-B/F (a word left or right). */
+const CARET_MOVE = /\x1b\[(?:\d+(?:;\d+)?)?[ABCDHF]|\x1bO[ABCDHF]|\x1b\[[1478]~|\x1b[bf]|[\x01\x02\x05\x06]/g;
+/* A left-button press reported by the terminal (SGR or legacy form): a click that can move the caret, in a program that asks for
+   clicks. Claude Code 2.1.351 asks for none (it turns on bracketed paste only), so today a click cannot move its caret. */
+const CARET_CLICK = /\x1b\[<0;\d+;\d+M|\x1b\[M /;
 function noteOperatorKeys(p, d) {
   if (!p || typeof d !== 'string' || !d) return;
+  const click = CARET_CLICK.test(d);
+  if (click) p.caretMoved = true;
   d = d.replace(TERM_REPLY, '');
   if (!d) return;                                    // only the terminal answering: the draft is unchanged
   p.lastKeyAt = Date.now();
@@ -5224,6 +5295,17 @@ function noteOperatorKeys(p, d) {
     if (!p.inPaste) rest += d[k];
     k++;
   }
+  /* #386: a caret moved since the last Enter or Ctrl-C means a draft in the terminal may hold its caret at the start, where it
+     reads like Claude Code's suggestion (chatSkinCaretAtStart). Noted until the next Enter or Ctrl-C, however long ago. */
+  const keys = rest.replace(/\x1b[\r\n]/g, '\n');   // ESC-Enter (Alt/Option-Enter) is a new line in the draft, never an Enter
+  let moved = -1;
+  for (const m of keys.matchAll(CARET_MOVE)) moved = m.index;
+  /* #389: in vim normal mode (noteVimMode) a key moves or edits around the caret instead of typing, whichever key it is (h, 0,
+     b, I, x…): the chunk counts as a move at its last key. An Enter or Ctrl-C there still ends the draft (`ended`, below). */
+  if (p.vimNormal && keys) moved = keys.length - 1;
+  const ended = Math.max(keys.lastIndexOf('\r'), keys.lastIndexOf('\x03'));
+  if (click || moved > ended) p.caretMoved = true;
+  else if (ended >= 0) p.caretMoved = false;
   const was = !!p.composing;
   if (p.inPaste) p.composing = true;
   else {
@@ -5287,6 +5369,11 @@ function submitToPty(id, text, stillWaiting, opts) {
 async function requestClosePane(id) {
   const p = panes.get(id);
   if (!p) return;
+  /* #366: closing the count's question by hand, its own tab or Next steps while it asks, is closing it without a choice: the
+     asked record (main writes it only while the App would ask). On Next steps the question is far down the page, so closing
+     that page counts only once its answers were really in view (watchCountSeen). A programmatic close (a choice's own close,
+     a restore, the bus) goes to closePane and writes nothing, so a question never seen is asked again. */
+  if (p.kind === 'view' && (p.path === '::count' || (p.path === '::nextsteps' && p.countSeen))) await window.glassShell.countClosed().catch(() => null);
   if (p.kind !== 'term' || !p.isSession || p.exited) { closePane(id); return; }
   /* The gate itself is `killBehavior`, not a yes/no of our own — see endSession(). The first
      version of this asked "Close the session?" with Cancel / Close session, which stopped the
@@ -6056,6 +6143,7 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
   }, 250);
   ta.addEventListener('scroll', sync);
   ta.addEventListener('keydown', (e) => {
+    if (ta.readOnly) return;   // a session's snapshot: Tab and ⌘S change nothing and save nothing
     if (e.key === 'Tab') { e.preventDefault(); const s = ta.selectionStart, en = ta.selectionEnd; ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(en); ta.selectionStart = ta.selectionEnd = s + 2; hl(); hooks.onInput(ta.value); }
     else if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); hooks.onSave(ta.value); }
     // ⌥↓ / ⌥↑ — next / previous uncommitted change
@@ -6078,6 +6166,17 @@ function buildCodeEditor(initial, lang, hooks, gitPath) {
     hl(); refreshGutter();
   };
   wrap.stepChange = step;               // the header stepper drives the same path as ⌥↑/⌥↓
+  /* A session's snapshot (contract 5): shown and selectable, never typed into, never saved. */
+  wrap.setReadOnly = (on) => { ta.readOnly = !!on; wrap.classList.toggle('readonly', !!on); };
+  /* The caret at the start of line n, centred; focus is not taken (the bus's `open` with a line). */
+  wrap.goToLine = (n) => {
+    const lines = ta.value.split('\n');
+    const k = Math.min(Math.max(1, Math.floor(n)), lines.length);
+    let at = 0;
+    for (let i = 0; i < k - 1; i++) at += lines[i].length + 1;
+    ta.selectionStart = ta.selectionEnd = at;
+    requestAnimationFrame(() => centerLine(k));
+  };
   return wrap;
 }
 
@@ -6214,7 +6313,7 @@ function sessionsSnapshot() {
       if (!p || p.sessionId) continue;
       const group = tgOf(id) ? { group: tgOf(id) } : {};
       if (p.kind === 'term' && !p.exited && !p.isSession) others.push({ kind: 'term', name: p.name || 'terminal', cwd: p.cwd || '', ...group });
-      else if (p.kind === 'view' && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });
+      else if (p.kind === 'view' && !p.readOnly && typeof p.path === 'string' && p.path && !p.path.startsWith('::')) others.push({ kind: 'view', path: p.path, ...group });   // a session's snapshot is never restored as an open file   // '::home' and the like open on their own
       /* #317: a browser tab by its last http(s) URL, and the App's own pages by their '::' path. Home and What's New are
          not saved: they open on their own (What's New once per version). */
       else if (p.kind === 'browser') { const url = browserRestoreUrl(p.at || p.url); if (url) others.push({ kind: 'browser', url, name: String(p.name || '').slice(0, 80), ...group }); }
@@ -6381,11 +6480,10 @@ async function restoreOthers(saved) {
         id = openBrowserPane(url, String(o.name || '').slice(0, 80) || url.replace(/^https?:\/\//, '').split('/')[0], { background: true });
       } else if (o && o.kind === 'page' && restorablePage(o.path)) {
         /* #317: the App's own page, through the opener the menu uses; the focus stays where it was. */
-        const snap = snapshotFocus();
-        restorablePage(o.path)();
+        toolTabsBehind++;
+        try { restorablePage(o.path)(); } finally { toolTabsBehind--; }
         const hit = [...panes.entries()].find(([, q]) => q.kind === 'view' && q.path === o.path);
         id = hit ? hit[0] : null;
-        restoreFocus(snap, id);
       }
       const np = id != null ? panes.get(id) : null;
       if (np && o.group && tabGroups.has(o.group)) np.group = o.group;
@@ -6398,6 +6496,7 @@ async function restoreOthers(saved) {
 
 /** On launch: offer back what was open, lazily. */
 async function offerRestore() {
+  if (await liveAdoption) return;   // the page came back to running terminals: adoptLivePtys rebuilt the tabs
   const saved = restoreOnLaunch;
   if (!saved) return;
   if (!saved.sessions.length) { await restoreOthers(saved); return; }
@@ -6467,6 +6566,115 @@ async function offerRestore() {
   void materializeRestore(ids[at >= 0 ? at : 0]);
   persistSessions();
   toast(report(picked.length));
+}
+
+/* ── A PAGE THAT CAME BACK ───────────────────────────────────────────────────
+   The page runs in its own process and the terminals in main. When that process dies, main reloads the page and keeps every
+   terminal (main/viewRecovery.ts). This page then starts while main still runs them: it mounts a tab on each instead of
+   offering to resume them, because they never stopped. Their names, groups and the tab that was active come from the
+   snapshot the last page kept (sessionsSnapshot), matched by session id, which main's process tree gives exactly. */
+async function adoptLivePtys() {
+  let live = [];
+  try { live = await window.glassShell.ptyLive(); } catch { live = []; }
+  if (!Array.isArray(live) || !live.length) return false;
+  const saved = restoreOnLaunch || { sessions: [] };
+  let under = {};
+  try { under = await window.glassShell.sessionUnder(live.map((m) => m.id)); } catch { under = {}; }
+  tgAdopt(saved);
+  const sessions = Array.isArray(saved.sessions) ? saved.sessions : [];
+  /* A saved plain terminal is this one when the names agree and, if the save knew a folder, the folders too (a tab opened
+     with no folder is saved with none, while main knows where its shell started). */
+  const sameTerm = (o, m) => !!o && o.kind === 'term' && o.name === m.name && (!o.cwd || o.cwd === m.cwd);
+  const others = Array.isArray(saved.others) ? saved.others : [];
+  /* The order the operator had: saved sessions first in their order, then the plain terminals in theirs, then anything new. */
+  const rank = (m) => {
+    const sid = under[m.id] && under[m.id].id;
+    const i = sid ? sessions.findIndex((x) => x.sessionId === sid) : -1;
+    if (i >= 0) return i;
+    const j = others.findIndex((o) => sameTerm(o, m));
+    return j >= 0 ? sessions.length + j : sessions.length + others.length + m.id;
+  };
+  tgPruneHold++;
+  try {
+    for (const m of [...live].sort((a, b) => rank(a) - rank(b))) {
+      const u = under[m.id];
+      const s = u && u.id ? sessions.find((x) => x.sessionId === u.id) : null;
+      const o = s ? null : others.find((x) => sameTerm(x, m));
+      try { mountLivePane(m, s, o, u); } catch (e) { console.error('[recover] could not mount terminal', m.id, e); }
+    }
+    /* What the last page had that was not a running terminal: a session that was only a placeholder comes back as one
+       (no process, as before), and every saved tab that is not a terminal reopens: files, the App's own pages and browser
+       tabs (#317's kinds), as a restart reopens them. Only the plain terminals are left out: they came back live above. */
+    const liveSids = new Set(Object.values(under).map((u) => u && u.id).filter(Boolean));
+    for (const x of sessions) if (!liveSids.has(x.sessionId)) createRestoreTab(x);
+  } finally { tgPruneHold--; }
+  /* The terminal goes to the front BEFORE the other tabs come back. Each restored page opens through its menu opener,
+     which takes the front, and hands it back to what snapshotFocus() saw; with nothing in front yet the page kept it,
+     the terminal was fitted while hidden, and the extra resize made the shell redraw a wrapped prompt over the output
+     from before the crash (CI's long host name, #359). */
+  const back = [...panes.entries()].find(([, q]) => q.kind === 'term' && !q.exited && q.sessionId && q.sessionId === saved.active);
+  const front = back ? back[0] : live[0].id;
+  setActive(front);
+  await restoreOthers({ ...saved, others: others.filter((o) => o && o.kind !== 'term') });
+  tgRepaint();
+  if (panes.has(front)) setActive(front);
+  persistSessions();
+  toast(t('recover.done', { n: String(live.length) }));
+  return true;
+}
+
+/** Mount a tab on a terminal main already runs: createPane's sequence without the spawn and without the opening command
+ *  (the program is running). `s` is its saved session entry, `o` its saved plain-terminal entry, `u` main's answer for
+ *  the session under it — each may be missing. */
+function mountLivePane(m, s, o, u) {
+  const id = m.id;
+  const el = document.createElement('div');
+  el.className = 'pane termcard';
+  const { term, fit } = newTerminal();
+  term.parser.registerOscHandler(7501, (data) => programStatusOsc(id, data));
+  const name = (s && s.name) || (o && o.name) || (u && u.name) || m.name || 'terminal';
+  const tab = makeTab(id, name, 'term');
+  const p = { kind: 'term', name, el, tab, term, fit, exited: false, cmd: m.cmd || undefined, cwd: m.cwd || '',
+              isSession: paneIsClaude(m.cmd) || !!(u && u.id), plainShell: !paneIsClaude(m.cmd), bornAt: Date.now() };
+  if (u && u.id) { p.sessionId = u.id; p.confirmedName = u.name || null; }
+  if (s && s.manual) p.manualName = true;
+  const group = (s && s.group) || (o && o.group) || '';
+  if (group && tabGroups.has(group)) p.group = group;
+  panes.set(id, p);
+  attachPaneDropTarget(p, id);
+  homePane(id, p, { fresh: false });
+  const twrap = document.createElement('div'); twrap.className = 'twrap';
+  el.append(twrap);
+  term.open(twrap);
+  termDisplay(p, term);
+  /* The tab starts at the size its program already has (main's pty), so mounting it resizes nothing: a resize makes a
+     shell at its prompt redraw it, over the last output when the prompt is wider than the tab. While the page is still
+     mounting its tabs the layout is not final (a fit here gave a row more than the settled one), so the fit is left to
+     the pane's ResizeObserver, on the next frame, which resizes the pty only if the settled size differs. */
+  const sized = Number.isInteger(m.cols) && Number.isInteger(m.rows) && m.cols > 1 && m.rows > 1;
+  if (sized) { term.resize(m.cols, m.rows); p.lastGeom = m.cols + 'x' + m.rows; }
+  /* The modes the program turned on at its start (alternate screen, mouse, bracketed paste), then the last output it
+     printed: the tab shows the program's own screen at once, before the repaint below. */
+  if (m.modes) term.write(m.modes);
+  if (m.tail) term.write(m.tail);
+  if (!sized) fit.fit();
+  ensureTermRoom(id, p);
+  pushPtyGeom(id, p);
+  wireTermPane(id, p, { el, twrap, cwd: p.cwd });
+  /* A full-screen program repaints on a size change. Its size did not change (same window), so give it one: the terminal a
+     column narrower, then fitted back. Each step reaches the pty through term.onResize → pushPtyGeom, the one sender of a
+     resize. Only a full-screen program (main's modes put it on the alternate screen) or a claude session: anything else
+     on the normal screen is a shell at its prompt, which the tail already shows, and whose prompt, when it is wider than
+     the tab, redraws one row too high on a width change, over the last output. */
+  const fullScreen = /\x1b\[\?(1049|1047|47)h/.test(m.modes || '');
+  setTimeout(() => {
+    if (panes.get(id) !== p || p.exited || term.cols < 2) return;
+    if (!fullScreen && !p.isSession) return;
+    term.resize(term.cols - 1, term.rows);
+    setTimeout(() => { if (panes.get(id) === p && !p.exited) { try { fit.fit(); } catch { /* pane gone */ } } }, 150);
+  }, 50);
+  paintRunning();
+  return id;
 }
 
 /* ── UNATTENDED MODE ───────────────────────────────────────────────────────────
@@ -6679,19 +6887,64 @@ async function openRecents() {
    never through marked.use(), which would also change every other marked caller. */
 const NOTE_MD = { gfm: true, breaks: true };
 
-async function openViewer(p) {
-  seenExport(p);   // an opened export is no longer new
-  for (const [id, pane] of panes) {
-    if (pane.kind === 'view' && pane.path === p) { setActive(id); return; }
+/* A local image in a note a SESSION opened is shown only if main says it passes the same checks as the
+   note (inside the roots once resolved, not a secret by name, one link). Until then it has no source,
+   so nothing is fetched; refused, it says why in one line. Remote images keep their usual chip. */
+/* At most this many local images per snapshot are asked of main, each path once: a note can name one
+   image a hundred thousand times. */
+const IMAGE_PER_NOTE = 50;
+const blobUrl = (img, blob) => { const u = URL.createObjectURL(blob); img.addEventListener('load', () => URL.revokeObjectURL(u), { once: true }); img.addEventListener('error', () => URL.revokeObjectURL(u), { once: true }); return u; };
+function holdSnapshotImage(img, s, dir, holds) {
+  if (!s || /^(https?|data):/i.test(s)) return;
+  img.removeAttribute('src');
+  let abs = s;
+  try {
+    if (/^file:/i.test(s)) { abs = decodeURIComponent(new URL(s).pathname); if (/^\/[A-Za-z]:/.test(abs)) abs = abs.slice(1); }
+    else { let rel = s; try { rel = decodeURIComponent(s); } catch { /* keep as written */ } abs = dir + '/' + rel; }   // marked percent-encodes spaces and accents
+  } catch { abs = ''; }
+  const deny = () => { const n = document.createElement('span'); n.className = 'vchip'; n.textContent = t('viewer.imageHeld'); img.replaceWith(n); };
+  if (!abs) { deny(); return; }
+  if (!holds.by.has(abs)) {
+    if (holds.by.size >= IMAGE_PER_NOTE) { deny(); return; }
+    holds.by.set(abs, (window.glassShell.busImageBytes?.(abs) ?? Promise.resolve(null))
+      .then((r) => (r && r.bytes ? new Blob([r.bytes], { type: r.type }) : null)).catch(() => null));
   }
-  const file = await window.glassShell.fsRead(p);
+  void holds.by.get(abs).then((b) => { if (b) img.src = blobUrl(img, b); else deny(); });
+}
+
+/* `o` comes from the bus's `open` verb (contract 5) and is empty for everything the operator does:
+   { bus: true, by: '<session>', background, mode: 'source' | 'auto', line, content, asset }.
+   A file a SESSION asked for is a snapshot: main read and checked the content and
+   sends it here; this pane never reads the path, never reloads from disk, cannot be edited, and says
+   so on screen. "Open to edit" reopens it as the operator's own file. It opens in front unless main
+   saw the operator typing (background), never hands a file to the desktop, and puts the cursor on
+   `line` (which needs the source view). */
+async function openViewer(p, o = {}) {
+  seenExport(p);   // an opened export is no longer new
+  const ro = !!o.bus;
+  const behind = ro && openBehind(o);
+  for (const [id, pane] of panes) {
+    if (pane.kind === 'view' && pane.path === p && !!pane.readOnly === ro) {
+      if (ro) { closePane(id); break; }   // asked again: the old snapshot goes, the fresh one opens below
+      setActive(id);
+      return;
+    }
+  }
+  const file = ro
+    ? (typeof o.content === 'string' ? { path: p, content: o.content } : (o.asset && o.bytes ? { path: p, content: '' } : null))
+    : await window.glassShell.fsRead(p);
+  /* An image or PDF a session asked for is shown from the bytes main read from the checked file. */
+  const roBlob = ro && o.asset && o.bytes ? new Blob([o.bytes], { type: /\.svg$/i.test(p) ? 'image/svg+xml' : 'image/' + (p.split('.').pop() || 'png').toLowerCase().replace('jpg', 'jpeg') }) : null;
   if (!file) { toast(t('viewer.cannotOpen', { name: xBase(p) })); return; }
   /* A file the pane cannot SHOW is handed to the desktop, not frozen into a pane: main did not
      read it (binary, or too large for the editor) and says so. The folder is where a .dmg or a
-     .zip is useful anyway — the same "reveal" the header button below offers for every file. */
+     .zip is useful anyway — the same "reveal" the header button below offers for every file.
+     Never for a session's request: the bus decided the file was showable, and if it changed since,
+     the answer is "cannot open", not the desktop. */
+  if (file.unreadable && o.bus) { toast(t('viewer.cannotOpen', { name: xBase(file.path) })); return; }
   if (file.unreadable) { toast(t('viewer.revealedInstead', { name: xBase(file.path) })); void window.glassShell.revealInOS(file.path); return; }
   const name = xBase(file.path);
-  noteRecentFile(file.path);   // only after a successful read — a file that failed to open is not "recent"
+  if (!ro) noteRecentFile(file.path);   // only after a successful read — a file that failed to open is not "recent"; a session's snapshot is not the operator's recent file
   const id = 'v' + (++viewSeq);
   const el = document.createElement('div');
   el.className = 'pane viewer';
@@ -6709,16 +6962,17 @@ async function openViewer(p) {
   el.append(head, body);
 
   const tab = makeTab(id, name, fileIconName(name));
-  const paneObj = { kind: 'view', name, el, tab, path: file.path };
+  const paneObj = { kind: 'view', name, el, tab, path: file.path, readOnly: ro };
   panes.set(id, paneObj);
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
   homePane(id, paneObj, { fresh: true });
 
   const renderable = MD_EXT.test(name) || HTML_EXT.test(name) || IMG_EXT.test(name) || PDF_EXT.test(name);
-  const editable = !(IMG_EXT.test(name) || PDF_EXT.test(name));
+  const editable = !ro && !(IMG_EXT.test(name) || PDF_EXT.test(name));
   // the operator's "Open files in" preference decides the initial mode (a non-renderable
   // file is always source regardless)
   let mode = renderable && OPENNOTESIN !== 'source' ? 'rendered' : 'source';
+  if (o.mode === 'source' || (o.line && !o.asset)) mode = 'source';   // HTML a session asked for never runs; a line needs the source
   let saveTimer = null;
   const setDirty = (on) => { paneObj.dirty = on; tab.classList.toggle('dirty', on); };
   /* SAVING AGAINST THE DISK (#159). Agents write to open notes all the time (the daily-note ledger, /close-session), and an
@@ -6732,10 +6986,13 @@ async function openViewer(p) {
   const toEditor = (v) => String(v).replace(/\r\n/g, '\n');
   let base = file.content;
   let editorRef = null;
+  let pendingLine = o.line || 0;
+  /* Asked again for a file already open (the bus's `open` with a line): move there in Edit mode. */
+  paneObj.goToLine = (n) => { if (mode !== 'source') { mode = 'source'; pendingLine = n; paint(); } else editorRef?.goToLine?.(n); };
   let saveChain = Promise.resolve();
   const shownNow = () => (editorRef ? editorRef.value() : file.content);
   /* content null = whatever is on screen when this save's turn comes. */
-  const save = (content, prefer) => (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null));
+  const save = (content, prefer) => (ro ? Promise.resolve(null) : (saveChain = saveChain.then(() => saveNow(content === null ? shownNow() : content, prefer)).catch(() => null)));   // a snapshot is never saved
   async function saveNow(content, prefer) {
     if (paneObj.asking && !prefer) return null;   // a question is open: its answer saves what is on screen then
     const r = await window.glassShell.fsSaveMerged(file.path, base, content, prefer).catch(() => null);
@@ -6784,7 +7041,7 @@ async function openViewer(p) {
   /* The note changed on disk (an agent wrote it). With nothing unsaved, show the new text in place; with unsaved edits,
      leave the screen alone: the next save merges. Called from the file watcher (shell:fsEvent). */
   paneObj.onDiskMaybeChanged = async () => {
-    if (paneObj.dirty || paneObj.asking || !editable) return;
+    if (paneObj.dirty || paneObj.asking || !editable) return;   // a session's snapshot is never editable, so it never reloads from disk
     const f = await window.glassShell.fsRead(file.path).catch(() => null);
     if (!f || typeof f.content !== 'string' || f.content === base || paneObj.dirty) return;
     base = file.content = f.content;
@@ -6796,10 +7053,13 @@ async function openViewer(p) {
     body.scrollTop = top;
   };
   /* #177: watched on its own, through its real folder, for as long as the tab is open. */
-  void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
-  paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  if (!ro) {
+    void window.glassShell.fsWatchFile?.(file.path).catch(() => false);
+    paneObj.unwatch = () => { void window.glassShell.fsUnwatchFile?.(file.path).catch(() => null); };
+  }
   /* Closing the tab or quitting with an autosave still waiting: save now rather than drop the last keystrokes. */
   paneObj.flushSave = (quitting) => {
+    if (ro) return;   // a snapshot is never saved
     if (!saveTimer && !paneObj.dirty) return;   // dirty with no timer: a save that failed or was decided against still gets saved
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (!quitting) { void save(null); return; }
@@ -6834,8 +7094,28 @@ async function openViewer(p) {
     sync();
     head.appendChild(seg);
   }
+  /* A session's snapshot says what it is, in words: who opened it, that it cannot be edited here, and
+     the one way to edit it. The PNG export and "reveal" below are the operator's tools for the
+     operator's own files; on a snapshot the edit button is the way to them. */
+  if (ro) {
+    const badge = document.createElement('span'); badge.className = 'vro';
+    badge.textContent = t('viewer.readOnlyBadge', { by: String(o.by || '?') });
+    const edit = document.createElement('button'); edit.className = 'vbtn'; edit.type = 'button';
+    edit.innerHTML = icon('design', 13) + ' ';
+    edit.append(document.createTextNode(t('viewer.openToEdit')));
+    edit.title = t('viewer.openToEditTip');
+    /* The real file is checked again first: a session that swapped it after the snapshot does not get
+       the swapped file opened for editing. */
+    edit.addEventListener('click', () => {
+      void (window.glassShell.busRecheckSnapshot?.(o.snap || '') ?? Promise.resolve({ reason: 'old' })).then((r) => {
+        if (!r || !r.real) { toast(t(r && r.reason === 'changed' ? 'viewer.changedSinceSnapshot' : 'viewer.snapshotTooOld')); return; }
+        closePane(id); void openViewer(r.real);
+      }).catch(() => toast(t('viewer.changedSinceSnapshot')));
+    });
+    head.append(badge, edit);
+  }
   // HTML deliverables → download as a high-res PNG
-  if (HTML_EXT.test(name)) {
+  if (HTML_EXT.test(name) && !ro) {
     const png = document.createElement('button'); png.className = 'vbtn'; png.innerHTML = icon('download', 13) + ' PNG'; png.title = t('viewer.pngTitle');
     png.addEventListener('click', async () => {
       const label = png.innerHTML; png.disabled = true; png.textContent = t('viewer.rendering');
@@ -6853,7 +7133,7 @@ async function openViewer(p) {
      preview is a dead end (images, PDFs — the non-editable kinds). */
   const rev = document.createElement('button'); rev.className = 'vbtn'; rev.innerHTML = icon('folder', 13) + ' ' + t(IS_WIN ? 'ctx.revealWin' : 'ctx.reveal'); rev.title = t('viewer.revealTitle');
   rev.addEventListener('click', () => { void window.glassShell.revealInOS(file.path); });
-  head.appendChild(rev);
+  if (!ro) head.appendChild(rev);
 
   function paint() {
     editorRef = null;   // set again below when Edit mode builds its editor
@@ -6885,18 +7165,20 @@ async function openViewer(p) {
         onInput: (v) => { file.content = v; setDirty(true); if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = null; void after(v); }, 700); },
         onSave: (v) => { if (saveTimer) clearTimeout(saveTimer); void after(v); },
         onBlur: (v) => { if (paneObj.dirty) { if (saveTimer) clearTimeout(saveTimer); void after(v); } },
-        onChanges: (n) => { chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
+        onChanges: (n) => { if (ro) return; chg.hidden = n === 0; chgN.textContent = t(n === 1 ? 'viewer.changes1' : 'viewer.changes', { n }); },   // counted against the last git commit, not this edit (0.14.0 round: "1 changes" read as a change just made)
         onStep: (i, n) => { chgN.textContent = i + '/' + n; },
-      }, file.path);
+      }, ro ? null : file.path);   // a snapshot is not compared with git: that reads the file on disk
       head.appendChild(chg);
       body.appendChild(editor);
       editorRef = editor;
+      if (ro) { editor.setReadOnly?.(true); chg.hidden = true; }
+      if (pendingLine) { editor.goToLine?.(pendingLine); pendingLine = 0; }
       return;
     }
     if (IMG_EXT.test(name)) {
       const img = document.createElement('img');
       img.className = 'imgview';
-      img.src = fileUrl(file.path);
+      img.src = ro ? (roBlob ? blobUrl(img, roBlob) : '') : fileUrl(file.path);   // a snapshot only from its checked bytes
       body.appendChild(img);
       return;
     }
@@ -6904,7 +7186,7 @@ async function openViewer(p) {
       // Chromium's built-in PDF viewer (no sandbox attr — it blocks the plugin)
       const fr = document.createElement('iframe');
       fr.className = 'htmlview';
-      fr.src = fileUrl(file.path);
+      fr.src = fileUrl(file.path);   // never a snapshot: main does not send a PDF a session asks for
       body.appendChild(fr);
       return;
     }
@@ -6948,13 +7230,16 @@ async function openViewer(p) {
     md.replaceChildren(vaultSanitize(marked.parse(src, NOTE_MD)));
     vaultHeldBanner(md);
     const dir = xDirOf(file.path);
+    const holds = { by: new Map() };   // this paint's image requests, one per path
     for (const img of md.querySelectorAll('img')) {
       const s = img.getAttribute('src') || '';
+      if (ro) { holdSnapshotImage(img, s, dir, holds); continue; }
       if (s && !/^(https?|file|data):/.test(s)) img.src = fileUrl(dir + '/' + s);
     }
     // live task checkboxes — click toggles [ ]/[x] in the FILE (Obsidian-style)
     const boxes = md.querySelectorAll('input[type="checkbox"]');
     boxes.forEach((box, i) => {
+      if (ro) { box.disabled = true; return; }   // a snapshot writes nothing
       box.disabled = false;
       box.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -6984,7 +7269,8 @@ async function openViewer(p) {
   }
 
   paint();
-  setActive(id);
+  if (behind) { markActivity(id); toast(t('viewer.openedBehind', { by: String(o.by || ''), name })); }
+  else setActive(id);
   persistSessions();   // a file tab comes back after a restart only if it was saved when it opened (A3)
 }
 
@@ -8668,7 +8954,7 @@ window.glassShell.onIntent(async (m) => {
     }
     case 'ask': void onIntentAsk(); return;   // the menu bar's Ask AIOS… and the bus: destinations included
     case 'openFile':
-      if (m.path) void openViewer(m.path);
+      if (m.path) void openViewer(m.path, m.bus ? { bus: true, by: m.by, background: m.background, mode: m.mode, line: m.line, content: m.content, asset: m.asset, bytes: m.bytes, snap: m.snap } : {});
       return;
     case 'exportReady':   // a new export in badge mode — counted, never opened, no focus taken
       if (m.path) noteExport(m.path, m.name);
@@ -8926,7 +9212,7 @@ function openWhatsNewTab() {
        gets the cup — the same glyphs sitting in the title bar — so reading the note teaches the
        operator what to look for afterwards. An arbitrary decorative icon here would be a missed
        chance to connect the words to the surface. */
-    for (const [n, glyph] of [[1, 'download'], [2, 'globe'], [3, 'term'], [4, 'sync'], [5, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.18.3: Intel Macs, restored tabs, terminals and sessions, the update session, Setup)
+    for (const [n, glyph] of [[1, 'sync'], [2, 'chart'], [3, 'inbox'], [4, 'users'], [5, 'chat'], [6, 'shield']]) {   // one card per subject, each wearing its feature's glyph; as many cards as the release has subjects (0.21.0: a stop on the limit moves on, installs counted anonymously, Remote Control reconnects without false alarms, the community, Chat view keeps up, Edit defenses)
       const c = el('div', 'wncard');
       const ic = el('div', 'wnicon'); ic.innerHTML = icon(glyph, 22);
       c.append(ic, el('div', 'wntitle', t('whatsnew.h' + n)), el('div', 'wnbody', t('whatsnew.b' + n)));
@@ -9019,7 +9305,7 @@ function starResultLine(r, repos) {
    cannot tell you whether a 0.9.10 exists). Add the new version here at each cut; a test fails
    if package.json names a version that is missing. */
 const RELEASES = ['0.6.0', '0.7.0', '0.7.1', '0.7.2', '0.8.0', '0.8.1', '0.8.2', '0.8.3', '0.8.4', '0.8.5', '0.8.6', '0.8.7',
-  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3'];
+  '0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5', '0.9.6', '0.9.7', '0.9.8', '0.9.9', '0.10.0', '0.10.1', '0.11.0', '0.11.1', '0.12.0', '0.13.0', '0.14.0', '0.14.1', '0.15.0', '0.15.1', '0.15.2', '0.16.0', '0.17.0', '0.17.1', '0.18.0', '0.18.1', '0.18.2', '0.18.3', '0.20.0', '0.20.1', '0.21.0'];
 let whatsNewFrom = null;
 /** Releases strictly between the one they had and the one they now run. [] when none, or unknown. */
 function skippedReleases(from, to) {
@@ -11279,7 +11565,50 @@ async function chatSkinFooterRelease(id, p, closePanel = true) {
     if (String(chatSkinAgentCursor(p)) === before && chatSkinFooterFocus(p) && ++still >= 2) break;   // nothing moved twice: stop, never keep pressing blind (review)
   }
 }
-/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells) does not count. */
+/* Whether the text in Claude Code's prompt box sits AFTER its caret, with the caret at the box's very start (`top` is the ❯ row).
+   Claude Code parks the terminal's own cursor on its caret once a frame is drawn (measured on 2.1.351 in a pty: an empty box
+   with its suggestion or placeholder leaves the cursor at column 2 of the ❯ row; typed text, and a message put back after an
+   Esc, leave it after the text). So text with the caret still in front of it was not typed: it is Claude Code's suggestion or
+   placeholder, whatever it is coloured. Dim is only how it USUALLY arrives: on Windows, and on a Mac with Claude Code 2.1.351,
+   it can arrive undimmed, and read as typed text it refused every send (#382). Trusted only between frames (mid-frame the
+   cursor is wherever the painting is) and only while the operator holds no draft of their own in the terminal (they may
+   have moved the caret back over what they typed): no key there for BUS_COMPOSE_STALE_MS, and no caret-moving key since the
+   last Enter or Ctrl-C (p.caretMoved, noteOperatorKeys: a draft with its caret moved to the start stays a draft however long
+   it sits, #386). */
+/* #389: Claude Code's vim mode draws "-- INSERT --" (or "-- VISUAL --") just below its prompt box, and nothing there in normal
+   mode. A pane that has shown the indicator is in vim mode; while its box is on screen without the indicator, it is in normal
+   mode. Read before each key the terminal sends (noteOperatorKeys uses p.vimNormal). A setting can hide the indicator: then
+   no vim mode is ever seen, and keys are read as they always were. */
+const VIM_MODE_LINE = /-- (?:INSERT|VISUAL) --/;
+function noteVimMode(p) {
+  try {
+    const b = p.term.buffer.active;
+    const text = (y) => (b.getLine(y) ? b.getLine(y).translateToString(true) : '');
+    let bottom = -1;
+    for (let y = b.length - 1; y >= Math.max(0, b.length - chatSkinLookBack(p, 40)); y--) if (/^─{10,}\s*$/.test(text(y))) { bottom = y; break; }
+    if (bottom < 1) { p.vimNormal = false; return; }
+    let shown = false;
+    for (let y = bottom + 1; y < Math.min(b.length, bottom + 4); y++) if (VIM_MODE_LINE.test(text(y))) shown = true;
+    if (shown) p.vimSeen = true;
+    p.vimNormal = !!p.vimSeen && !shown;
+  } catch { p.vimNormal = false; }
+}
+/* #389: Esc or Ctrl-U after a caret move can empty the prompt box with no Enter. The box is read shortly after the key, and the
+   note clears only when the box reads empty. While the note is set, chatSkinPromptEmpty reads by the dim rule alone (the
+   caret rule is off), so an undimmed suggestion left in the box keeps the note: the safe side. */
+const CARET_CLEAR_READ_MS = 300;
+function watchCaretClear(p, d) {
+  if (!p || !p.caretMoved || typeof d !== 'string' || (d !== '\x1b' && !d.includes('\x15'))) return;
+  setTimeout(() => { if (p.caretMoved && !p.exited && chatSkinPromptEmpty(p)) p.caretMoved = false; }, CARET_CLEAR_READ_MS);
+}
+function chatSkinCaretAtStart(p, b, top) {
+  if (p.chatSkin && p.chatSkin.framing) return false;
+  if (p.caretMoved) return false;
+  if (p.composing && Date.now() - (p.lastKeyAt || 0) < BUS_COMPOSE_STALE_MS) return false;
+  return b.baseY + b.cursorY === top && b.cursorX === 2;
+}
+/* Whether Claude Code's prompt line holds nothing typed: its greyed suggestion (dim cells, or any text with the caret still in
+   front of it: chatSkinCaretAtStart) does not count. */
 function chatSkinPromptEmpty(p) {
   /* Only the LIVE prompt box: the rows between its top rule and its bottom rule, the first starting with ❯ (review: the last
      ❯ anywhere could be a stale row above a dialog, read as an empty prompt). No box on screen → not empty. */
@@ -11293,6 +11622,7 @@ function chatSkinPromptEmpty(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return false;
+    if (chatSkinCaretAtStart(p, b, top)) return true;   // #382: a suggestion, however it is coloured
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
       for (let x = y === top ? 2 : 0; x < line.length; x++) { line.getCell(x, c); const ch = c.getChars(); if (ch && ch.trim() && !c.isDim()) return false; }
@@ -11313,6 +11643,7 @@ function chatSkinPromptDraft(p) {
     let top = bottom - 1;
     while (top > 0 && !/^─{3,}/.test(text(top - 1)) && bottom - top < 12) top--;
     if (!/^❯/.test(text(top))) return '';
+    if (chatSkinCaretAtStart(p, b, top)) return '';   // #382: a suggestion, however it is coloured, is nothing typed
     const rows = [];
     for (let y = top; y < bottom; y++) {
       const line = b.getLine(y);
@@ -12364,11 +12695,12 @@ function chatSkinMakeItem(role, cs) {
   return { node, body: node, role: 'system' };
 }
 /* A message the bus typed (another session, a routine) is labelled with its sender instead of passing as the operator's own.
-   Main matches the text against the provenance log the surfaces keep. */
-function chatSkinBusLabel(rec, text) {
+   Main matches the text against the provenance log the surfaces keep, near the message's time (`ts`): the same words typed by
+   the operator long after the bus typed them are the operator's (0.20.1 hand test, A4). */
+function chatSkinBusLabel(rec, text, ts) {
   const gs = typeof window !== 'undefined' ? window.glassShell : null;
   if (!text.trim() || !gs || typeof gs.chatBusFrom !== 'function') return;
-  Promise.resolve(gs.chatBusFrom(text)).then((r) => {
+  Promise.resolve(gs.chatBusFrom(text, typeof ts === 'string' ? ts : undefined)).then((r) => {
     if (!r || rec.text !== text || !rec.node.isConnected) return;
     rec.node.classList.add('from-bus');
     let tag = rec.node.querySelector('.chat-from');
@@ -12743,7 +13075,7 @@ function chatSkinUpsert(cs, item, animate, before) {
     }
     rec.node.hidden = !text.trim();   // a tool-only message leaves no empty bubble
   } else if (rec.role === 'user') {
-    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
+    if (rec.text !== text) { rec.body.textContent = text; rec.text = text; chatLinkPaths(rec.body, cs); chatSkinBusLabel(rec, text, item.ts); if (cs.queued && cs.queued.length) chatSkinQueueSettle(cs, text); if (cs.hatSeg) chatSkinHatSoon(cs); }   // textContent: the operator's text is never parsed as HTML either; a path they typed links like any other
     rec.node.hidden = !text.trim() || CS_HIDDEN_CMD.test(text.trim());
   } else if (rec.role === 'tool') {
     rec.info = chatToolInfo(item);
@@ -13236,13 +13568,22 @@ function chatSkinSendNow(id, p, retried) {
 }
 /* ── the queue: what was sent during a turn and is not in the transcript yet ── */
 const chatQueueKey = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+/* #392: an image pasted in the chat box is sent as its path, and Claude Code writes the message into the transcript as
+   "[Image #1] <text>", with the image as its own block. So a queued message is keyed by its text WITHOUT its image paths,
+   plus how many images it carries; an arrived message is read without its "[Image #N]" marks, plus how many it has. */
+const CHAT_IMAGE_MARK = /\[Image #\d+\]/g;
+function chatQueueEntryKey(text) {
+  const parts = chatSkinImageParts(text);
+  if (!parts) return { key: chatQueueKey(text), images: 0 };
+  return { key: chatQueueKey(parts.filter((x) => typeof x === 'string').join(' ')), images: parts.length - parts.filter((x) => typeof x === 'string').length, raw: chatQueueKey(text) };
+}
 function chatSkinQueueAdd(cs, text) {
   if (!cs.queueEl) return;
   const node = el('div', 'cq-item');
   node.append(el('span', 'cq-tag', t('chat.queued')), el('span', 'cq-text', text));   // textContent via el(): never parsed
   cs.queueEl.appendChild(node);
   cs.queueEl.hidden = false;
-  cs.queued.push({ key: chatQueueKey(text), node, at: Date.now() });
+  cs.queued.push({ ...chatQueueEntryKey(text), node, at: Date.now() });
   cs.queueIdleSince = 0;
 }
 function chatSkinQueueDrop(cs, entry) {
@@ -13253,9 +13594,21 @@ function chatSkinQueueDrop(cs, entry) {
 /* A user message reached the transcript: it settles the queued entries it carries. Claude Code may join several queued
    messages into one, so an entry whose text is INSIDE the arrived message settles too. */
 function chatSkinQueueSettle(cs, text) {
-  const got = chatQueueKey(text);
-  if (!got || !cs.queued || !cs.queued.length) return;
-  for (const q of [...cs.queued]) if (q.key && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  if (!cs.queued || !cs.queued.length) return;
+  let marks = (String(text || '').match(CHAT_IMAGE_MARK) || []).length;   // #392: images the arrived message carries
+  const got = chatQueueKey(String(text || '').replace(CHAT_IMAGE_MARK, ' '));
+  if (!got && !marks) return;
+  for (const q of [...cs.queued]) {
+    if (q.images) {
+      /* An entry with images settles on a message that carries images: its text matched as below, or, with no text of its
+         own, by one image mark each, oldest first. A path Claude Code did not attach arrives as written, and settles as
+         before, on the whole text. */
+      const whole = chatQueueKey(text);
+      if (q.raw && whole && (q.raw === whole || whole.includes(q.raw))) { chatSkinQueueDrop(cs, q); continue; }
+      if (!marks) continue;
+      if (q.key ? (q.key === got || got.includes(q.key)) : true) { marks = Math.max(0, marks - q.images); chatSkinQueueDrop(cs, q); }
+    } else if (q.key && got && (q.key === got || got.includes(q.key))) chatSkinQueueDrop(cs, q);
+  }
 }
 /* The backstop: a queued line that never matched (a format the transcript writes differently) must not sit there forever.
    Once the session has been idle for a few seconds, whatever is left was taken in or dropped; either way it is not waiting. */
@@ -13321,6 +13674,7 @@ const CS_PASTE_DRAFT = /^\[Pasted text #\d+/;   // how Claude Code's box shows a
 function chatSkinSubmit(id, p, text) {
   const cs = p.chatSkin;
   cs.lastSubmitAt = Date.now();
+  p.caretMoved = false;   // #386: the send's Enter submits the box, as the operator's own Enter does
   cs.suggest = ''; cs.suggestGoneAt = 0;   // a send ends the suggestion now: it is never held into the next turn
   cs.staleSpinner = '';   // a new turn: any spinner from here on is live
   cs.turnStartAt = Date.now();   // the working line's own clock (chatSkinWorkMeta)
@@ -13682,6 +14036,85 @@ async function planMyDay() {
   else void runWhere('/aios:today', 'today');
 }
 
+/* ── #366: the install count's question ──────────────────────────────────────────────────────────
+   Counting is off until the operator turns it on (COUNT-PRIVACY.md § 1). The question is the maintainer's words: "Count this
+   install?", one line saying what happens, a "What's sent" link to the-aios.com/privacy, and two answers alike. Only
+   "Count this install" (or the Settings switch) makes the secret; "Don't count" writes the off record and is not asked again;
+   closing the question's tab by hand (requestClosePane) writes the asked record, asked once more after the next update at
+   most. A question never answered or closed writes nothing. Settings carries the same line, what leaves and what turning it off does, and the link: every field is on that page.
+   DO_NOT_TRACK=1 is a limit: no question, no ping and no new secret while it is set; a yes already given is kept. */
+const COUNT_PRIVACY_URL = 'https://the-aios.com/privacy';
+function countSentLink(parent) {
+  const a = el('button', 'maskhintlink', t('count.sent'));
+  a.addEventListener('click', () => void window.glassShell.openExternal(COUNT_PRIVACY_URL));
+  parent.appendChild(a);
+  return a;
+}
+/** The "What's sent" link, then the two answers side by side, the same kind of button, neither the default. `after` runs once
+ *  the operator has chosen (the question's tab closes). */
+async function countNoticeBody(parent, cls, after) {
+  const link = el('div', cls);
+  countSentLink(link);
+  const acts = el('div', 'step-acts');
+  const state = el('div', cls);
+  parent.append(link, state, acts);
+  const paint = (st) => {
+    acts.textContent = '';
+    const on = !!(st && st.on), ask = !!(st && st.ask), dnt = !!(st && st.dnt);
+    state.textContent = dnt ? t('settings.countDntSet') : on ? t('count.isOn') : ask ? '' : t('count.isOff');
+    if (!on && !ask) return;
+    const yes = el('button', 'vbtn', t('count.yes'));
+    yes.addEventListener('click', async () => { paint(await window.glassShell.countSet(true).catch(() => null)); if (after) after(); });
+    const no = el('button', 'vbtn', t('count.no'));
+    no.addEventListener('click', async () => { paint(await window.glassShell.countSet(false).catch(() => null)); if (after) after(); });
+    if (!on) acts.appendChild(yes);
+    acts.appendChild(no);
+  };
+  paint(await window.glassShell.countStatus().catch(() => null));
+}
+function openCountNoticeTab() {
+  openToolTab('::count', t('count.tab'), async (body) => {
+    const wrap = el('div', 'tool home');
+    body.appendChild(wrap);
+    wrap.appendChild(el('div', 'tbig', t('count.title')));
+    wrap.appendChild(el('div', 'tsub', t('count.lead')));
+    const box = el('section', 'ns-sect');
+    wrap.appendChild(box);
+    await countNoticeBody(box, 'ns-b', () => { for (const [id, q] of panes) if (q.kind === 'view' && q.path === '::count') closePane(id); });
+  });
+}
+/** Whether the question's answers are on screen now: the window visible, and each button the top thing at its own place, near
+ *  its top and its bottom edge. A button scrolled away, in a tab behind, under a dialog or in a page still being built is not. */
+function countAnswersInView(parent) {
+  if (document.hidden) return false;
+  const answers = [...parent.querySelectorAll('.step-acts button')];
+  return answers.length > 0 && answers.every((b) => {
+    const r = b.getBoundingClientRect();
+    return r.height > 4 && [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+}
+/** Next steps only: marks its tab once the answers have been in view for about a second, so closing the page counts as closing
+ *  the question. Five looks in a row, never a time difference: a hidden window's timers slow down, and time spent hidden is
+ *  not time in view. */
+function watchCountSeen(parent) {
+  let looks = 0;
+  const timer = setInterval(() => {
+    if (!parent.isConnected) { clearInterval(timer); return; }   // the page was closed, or built again (which watches its own)
+    looks = countAnswersInView(parent) ? looks + 1 : 0;
+    if (looks < 5) return;
+    clearInterval(timer);
+    for (const p of panes.values()) if (p.kind === 'view' && p.path === '::nextsteps') p.countSeen = true;
+  }, 250);
+}
+/** After updating into 0.21.0 (or, once more, after the next update when the question was closed): an install that already
+ *  had a profile, and status().ask. A first-ever launch is asked on Next steps instead, at the end of setup;
+ *  if that question was never in view, it is asked here at the next launch. */
+async function maybeShowCountNotice() {
+  if (PROFILE_WAS_EMPTY) return;
+  const st = await window.glassShell.countStatus().catch(() => null);
+  if (st && st.ask) openCountNoticeTab();
+}
+
 /* ── Next steps — what to do once the AIOS is installed ─────────────────────────────────────
    Opens on its own the moment the setup stepper reaches done, and from the done screen after.
    It answers the question every newcomer asks right then ("…and now what?") in four plain
@@ -13766,6 +14199,18 @@ function openNextStepsTab() {
     const pActs = el('div', 'step-acts');
     btn(pActs, t('nextSteps.phoneGo'), () => openSettingsTab());
     phone.appendChild(pActs);
+
+    /* #366: counting is off until the operator turns it on, and a new install is asked here, at the end of setup, with the
+       same words as the question's own tab. Closing this page by hand while it asks is closing the question, once it was seen. */
+    const count = section('', t('nextSteps.countTitle'), t('count.lead'));
+    countNoticeBody(count, 'ns-b');
+    watchCountSeen(count);
+
+    /* #367: named once, here at the end of setup. No pop-up, no reminder, no badge; Help keeps the way back. */
+    const community = section('', t('nextSteps.communityTitle'), t('nextSteps.communityBody'));
+    const cActs = el('div', 'step-acts');
+    btn(cActs, t('nextSteps.communityGo'), () => void window.glassShell.openCommunity());
+    community.appendChild(cActs);
   }, { rebuild: true });
 }
 
@@ -13789,10 +14234,15 @@ const TOOL_TAB_ICONS = {
   '::settings': 'gear',
   '::setup': 'wrench',
   '::nextsteps': 'rocket',
+  '::count': 'chart',
   '::plugins': 'plug',
   '::designer': 'design',
 };
 
+/* While above zero, a tool tab opens BEHIND: placed, never brought to the front. restoreOthers sets it, so a page coming
+   back (#317) never takes the front from the terminal being fitted: on recovery that extra resize made the shell redraw a
+   wrapped prompt over the output from before the crash (#359, CI's macOS smoke). */
+let toolTabsBehind = 0;
 function openToolTab(key, titleText, build, opts) {
   for (const [id, pane] of panes) {
     if (pane.kind === 'view' && pane.path === key) {
@@ -13808,7 +14258,7 @@ function openToolTab(key, titleText, build, opts) {
           void Promise.resolve(build(body, pane.el.querySelector('.vhead'))).then(() => { body.scrollTop = keep; });
         }
       }
-      setActive(id);
+      if (!toolTabsBehind) setActive(id);
       return;
     }
   }
@@ -13873,7 +14323,7 @@ function openToolTab(key, titleText, build, opts) {
   attachPaneDropTarget(paneObj, id);   // any pane is a split drop target
   homePane(id, paneObj, { fresh: true });
   build(body, head);
-  setActive(id);
+  if (!toolTabsBehind) setActive(id);
   /* A page a restart brings back (#317) is saved the moment it opens. setActive saves only for a session, and a quit
      writes only a save already pending, so a page opened after the last save was lost (0.18.3 hand test, A3). */
   if (restorablePage(key)) persistSessions();
@@ -14554,6 +15004,28 @@ function openSettingsTab() {
       toast(t('settings.saved'));
     });
     row(wrap, t('settings.autoUpdates'), auToggle, t('settings.autoUpdatesHint'));
+    /* #366: the install count. Off until the operator turns it on; the question's line, two short sentences, and the "What's
+       sent" link to the privacy page, which lists every field (COUNT-PRIVACY.md). Turning it off deletes this install's secret. */
+    const cnToggle = document.createElement('input');
+    cnToggle.type = 'checkbox'; cnToggle.className = 'ttoggle';
+    const cnStatus = await window.glassShell.countStatus().catch(() => null);
+    cnToggle.checked = !!(cnStatus && cnStatus.on);
+    /* DO_NOT_TRACK=1 keeps counting off, even after a yes: the switch cannot turn it on while it is set (main refuses too),
+       and still turns it off. */
+    cnToggle.disabled = !!(cnStatus && cnStatus.dnt && !cnStatus.on);
+    cnToggle.addEventListener('change', async () => {
+      const st = await window.glassShell.countSet(cnToggle.checked).catch(() => null);
+      cnToggle.checked = !!(st && st.on);
+      cnToggle.disabled = !!(st && st.dnt && !st.on);
+      toast(t(cnToggle.checked ? 'settings.countOn' : 'settings.countOff'));
+    });
+    const cnRow = row(wrap, t('settings.count'), cnToggle, t('settings.countHint'));
+    const cnLabel = cnRow.querySelector('.tlabel');
+    if (cnLabel) {
+      countSentLink(cnLabel.appendChild(el('div', 'thint')));
+      /* While DO_NOT_TRACK=1 is set nothing is sent, and the switch says so (§ 1). */
+      if (cnStatus && cnStatus.dnt) cnLabel.appendChild(el('div', 'thint', t('settings.countDntSet')));
+    }
 
     // explorer settings — apply live (no restart)
     const exToggle = (key, val, after) => {
@@ -16802,13 +17274,13 @@ const TOAST_MAX = 4, TOAST_MS = 3200;
      • the oldest is retired past TOAST_MAX, so a burst cannot cover the window;
      • the container is created lazily and ignores pointer events, so it can never swallow a
        click meant for what is underneath it. */
-function toast(text) {
+function toast(text, ms = TOAST_MS) {
   let host = document.getElementById('toasts');
   if (!host) { host = document.createElement('div'); host.id = 'toasts'; document.body.appendChild(host); }
   const existing = [...host.children].find((c) => c.textContent === text);
   if (existing) {
     clearTimeout(Number(existing.dataset.timer));
-    existing.dataset.timer = String(setTimeout(() => retire(existing), TOAST_MS));
+    existing.dataset.timer = String(setTimeout(() => retire(existing), ms));
     return;
   }
   const t = document.createElement('div');
@@ -16825,7 +17297,7 @@ function toast(text) {
     oldest.remove();
   }
   setTimeout(() => t.classList.add('show'), 10);
-  t.dataset.timer = String(setTimeout(() => retire(t), TOAST_MS));
+  t.dataset.timer = String(setTimeout(() => retire(t), ms));
 }
 function retire(t) {
   if (!t) return;
@@ -16870,6 +17342,10 @@ function relocalize(loc) {
 applyLayout();
 applyPulseOrder();
 wirePanelCardDrag();   // drag a card's title to reorder the panel
+/* Before anything opens a tab: a page that came back after its process died mounts the terminals main kept running
+   (adoptLivePtys). At a normal launch main runs none and this resolves false at once. Not behind readiness: the terminals
+   exist whether or not Setup is finished. */
+liveAdoption = adoptLivePtys().catch((e) => { console.error('[recover] adopting running terminals failed', e); return false; });
 void initLocale().then(async () => {
   applyStaticI18n();       // re-resolve static HTML now that the real locale is loaded
   mountExplorerRefresh();  // …and re-assert the button, which an innerHTML wipe would have taken
@@ -16915,11 +17391,15 @@ void initLocale().then(async () => {
     /* Logged, not swallowed. The first build caught this silently, so a failure here would have
        looked exactly like "nothing was saved" — two different bugs with one symptom. */
     try { await offerRestore(); } catch (e) { console.error('[restore] launch offer failed', e); }
-    void maybeShowWhatsNew();
+    void (async () => { try { await maybeShowWhatsNew(); } finally { await maybeShowCountNotice(); } })();   // #366: the count's notice after What's New, so it is the tab in front
   } catch { /* if we cannot even ask, the Setup tab is still reachable by hand */ }
 });
 
 window.__workbenchOk = true; // smoke gate 4
+/* Tell main this page can take the bus's requests (main/viewHealth.ts). Here, at the end of the script, because the intent handler
+   above exists by now, and because a script that threw before this line is a page that cannot take them. Until main hears it, a
+   send waits instead of being typed into nothing, and a spawn waits instead of being logged as opened. */
+try { window.glassShell.viewReady(); } catch { /* an older preload: the bus waits, then dead-letters with the reason */ }
 
 /* Esc stops the reply in front of you from anywhere in the window (0.14.0 round): the chat's own listener only hears it while
    the focus is inside the chat, and a click on a tab, a chip or the panel moved it out. Runs last, and only when nothing

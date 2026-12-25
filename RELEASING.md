@@ -111,8 +111,8 @@ Environments → `release` → Environment secrets), never as repository secrets
 **Why an environment.** Anyone with write access can push a branch, and a workflow on
 that branch can read every repository secret. An environment secret is handed only to
 a job that names the environment, and the `release` environment admits a job only when
-it runs from `main` or a `v*` tag, after the owner approves it. The four jobs that name
-it: `release.yml`, `release-linux.yml`, `release-windows.yml` and `canary.yml`.
+it runs from `main` or a `v*` tag, after the owner approves it. The five workflows that name
+it: `release.yml`, `release-linux.yml`, `release-windows.yml`, `release-publish.yml` and `canary.yml`.
 
 **Who can release.** Only the owner can create a `v*` tag (a tag ruleset), and only the
 owner can approve the `release` environment. Cut a release by pushing the annotated tag
@@ -133,13 +133,72 @@ lanes take a `ref` input that builds any commit.
 A secret missing from the environment never ships a worse build: macOS stops at its
 credentials preflight and Windows at its unsigned check, both before anything is
 attached, so the release stays a draft, which no updater reads. Enter the secret and
-re-run that lane for the tag.
+re-run that lane for the tag. **A re-run asks for approval again**: it waits in *Waiting*
+until the owner approves it, the same way as the first run.
+
+### Approvals, in order (the release sheet's tag step copies this)
+
+Every run in the `release` environment waits for the owner, and only the owner can approve
+one. A run left unapproved sits in *Waiting*; nothing else points at it.
+
+1. **The three tag runs** (macOS, Linux, Windows): right after the tag is pushed, all three
+   together. Linux and Windows wait 30 minutes for the macOS manifest, so a macOS run approved
+   late makes them time out.
+2. **Any re-run of a lane**, after a runner outage, a network failure or a missing secret,
+   waits for a new approval before it builds. A re-run after the hand check replaces files on
+   the draft and changes the pin, so record the new pin before the hand check that follows it.
+3. **Publish release**: after the hand check passes, with the tag and the pin.
+
+A canary run (`canary.yml`, from `main`) asks for the same approval.
 
 `.github/workflows/release.yml` then, on `macos-14`:
 **build → Apple codesign + notarize → `verify-signing.mjs` → assert
 `latest-mac.yml` exists → publish** the `.dmg` + `.blockmap` + `latest-mac.yml`
 to the GitHub Release → confirm the assets landed. Verify runs *before* publish,
 so a broken signature never reaches a user.
+
+### The hold for the hand check, then *Publish release* (#342)
+
+Each lane ends at `scripts/release-gate.mjs`. When the last lane completes the set, the gate checks every
+platform's feed on the draft and **leaves it a draft**: its log reads `READY and stays a DRAFT for the hand
+check`. Under that, it lists each file with its `sha256`, then one line, `release-gate: pin <64 hex>`, a single
+value for every file name and digest on the draft. No updater reads a draft, so the signed files can be checked
+first (for the App, the Intel install on the draft's universal dmg; the dmg's `shasum -a 256` must equal its
+listed digest). Record the pin with the hand check.
+
+After the hand check passes, start **Actions → Publish release → Run workflow** from `main`, with the tag and
+the pin. It runs in the `release` environment, so approve it like the lanes. Then the gate:
+
+- **refuses unless the `release` environment requires a reviewer.** An environment that is missing is created
+  with no protection, so a run that cannot read a reviewer rule publishes nothing;
+- **refuses unless the draft's files still give the recorded pin.** A lane re-run that replaced a file after the
+  hand check changes the pin;
+- checks all three feeds again and publishes: a release tag as the latest release, a `-beta.N` tag as a
+  pre-release. A draft still missing a platform is refused, and the run fails.
+
+If the hand check fails, do not run it: the draft stays a draft.
+
+### Are the files the ones CI built? (#320)
+
+Run by hand, on the draft before *Publish release* and again after it:
+
+```sh
+npm run compile && node scripts/release-digests.mjs --tag vX.Y.Z
+```
+
+For each file on the release it prints GitHub's `sha256` for it, the `sha256` of the same-named file in every run
+artifact CI kept for the tag (a re-run or a dispatch counts; any one matching is enough, and the line names that run),
+and the verdict. Only artifacts from this repository's own runs of the lane's release workflow for the tag are compared
+(a push of the tag at its commit, or a manual dispatch whose own log says it built the tag, or a ref at the tag's commit).
+A dispatch that built another ref reads *built <ref>, not the tag*, never a pass; a dispatch whose log cannot be read,
+and an artifact of the same name from any other run, are listed as ignored. It reads only; no lane runs it.
+
+- **Exit 0, PASS:** every file matched.
+- **Exit 2, INCOMPLETE:** nothing failed, but some file was not compared because no CI artifact holds it. Today only the
+  Windows lane keeps one (`AIOS-windows-x64-<tag>`, the installer), so the macOS and Linux files and the feeds read
+  *not compared*. That is never a pass.
+- **Exit 1, FAIL:** a file differs from CI's copy, a file has no digest on the release, or a lane that keeps an artifact
+  has none for the tag. Artifacts are kept 7 days, so after that the check fails for that lane and says so.
 
 ## Before you tag — the framework this release pairs with (#259)
 
@@ -298,6 +357,15 @@ build *may* need one or more of the candidates documented in that file
 (`allow-unsigned-executable-memory`, `disable-library-validation`, …). **Add on
 evidence** — a real sign or launch failure — never preemptively; each one weakens
 the hardened runtime.
+
+## Publishing @the-aios/surface-core (the package the App and Glass share)
+
+`packages/core` is published to npm as `@the-aios/surface-core`, and only from its own repository,
+[The-AIOS/surface-core](https://github.com/The-AIOS/surface-core): no workflow here publishes it. The
+App resolves the package from this workspace, so an App release never waits on npm; Glass installs the
+exact version from npm. The workspace copy must stay the same bytes as the published version it names:
+a change to `packages/core` lands here, is carried to surface-core, and is published from there under a
+new version before Glass moves to it.
 
 ## Supply-chain hygiene (the release path ships to non-technical users)
 

@@ -1,4 +1,6 @@
 name: Release (Linux)
+# The run's title names what it attaches to and what it builds, so the runs API says what a dispatch built.
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Release (Linux) {0} from {1}', inputs.tag, inputs.ref || inputs.tag) || format('Release (Linux) {0}', github.ref_name) }}"
 
 # Builds AppImage + deb on a real x64 Linux runner and ATTACHES them to an existing Release.
 #
@@ -10,8 +12,9 @@ name: Release (Linux)
 #
 # Two triggers:
 #   workflow_dispatch  re-run the Linux lane for a tag whose release is still a DRAFT
-#   push: tags v*      the normal path: attach to mac's draft; the gate publishes once all three
-#                      feeds are attached AND usable. A PUBLISHED release is never touched.
+#   push: tags v*      the normal path: attach to mac's draft; the gate checks that all three feeds
+#                      are attached AND usable and leaves it a draft for the hand check (#342), which
+#                      "Publish release" then publishes. A PUBLISHED release is never touched.
 #
 # WHY `ref` IS A SEPARATE INPUT, AND WHEN IT MATTERS:
 # Normally you build the tag you are attaching to, and `ref` should be left blank. But the first
@@ -56,6 +59,15 @@ jobs:
     steps:
       - name: Announce what is being built, and against what
         run: |
+          # The two inputs are free text, and the two lines below are what scripts/release-digests.mjs reads to know what a
+          # dispatch built. A tag that is not a release tag, or a ref with anything but letters, digits and . _ / -, is
+          # refused before anything is printed or built. The value is never echoed.
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::the tag is not a release tag (vX.Y.Z or vX.Y.Z-suffix); nothing was built"; exit 1
+          fi
+          if [ -n "$BUILD_REF" ] && ! [[ "$BUILD_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::the ref may hold only letters, digits and . _ / -; nothing was built"; exit 1
+          fi
           echo "attaching to tag : $RELEASE_TAG"
           echo "building ref     : ${BUILD_REF:-$RELEASE_TAG (the tag itself)}"
           if [ -n "$BUILD_REF" ]; then
@@ -87,6 +99,12 @@ jobs:
       # Same discipline as the mac lane: the one place a release is cut is the one place
       # everything must pass. v0.7.0 was published while CI was red.
       - run: node --test --test-timeout=120000 --import ./out/test/isolateHome.js "out/test/*.test.js"
+      # The shared package's own suite (packages/core): the tests that moved there with the modules
+      # ran in this job before, and still do. Run by hand for an older tag, this lane builds that
+      # tag's tree, which has no package: the step is skipped there, and that tree's unit suite
+      # above still holds those tests.
+      - if: hashFiles('packages/core/package.json') != ''
+        run: npm test -w @the-aios/surface-core
 
       # The audit gate: High or above in what the App ships fails the release. Two steps, and BOTH are needed.
       # Step 1 covers the runtime tree. Electron ships inside the App but is a devDependency, so --omit=dev
@@ -170,9 +188,10 @@ jobs:
           echo "✓ the mac feed is byte-identical; no mac client sees anything from this run"
 
       # ALL OR NOTHING (operator's decision, 0.11.0). The Release is a DRAFT until every platform's
-      # feed is attached; this lane publishes it only if it completes the set. A missing feed just
-      # leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
-      - name: Publish only when all three platforms are attached
+      # feed is attached; the lane that completes the set checks every feed and leaves it a draft for
+      # the hand check (#342), and only the "Publish release" workflow publishes it. A missing feed
+      # just leaves the draft a draft — electron-updater ignores drafts, so nobody sees half a release.
+      - name: Check the draft; it stays a draft for the hand check
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}

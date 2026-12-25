@@ -1,5 +1,5 @@
-import { usageChip, type ToolUsage } from '../core/toolUse';
-import { UsageReader } from '../core/usageReader';
+import { usageChip, type ToolUsage } from '@the-aios/surface-core/toolUse';
+import { UsageReader } from '@the-aios/surface-core/usageReader';
 import { fsUsageIo } from './usageIo';
 import { latestSwitches, switchParts, type ModelSwitch } from '../core/modelSwitch';
 import { noteProgramStatus, forgetEndedSessions, effectiveSessions } from './sessionStatus';
@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { app, BrowserWindow, WebContents, nativeImage } from 'electron';
 import * as aios from './aios';
+import { hasProtectedSession } from './protectedSession';
 import { execFile } from 'child_process';
 import { cameFromGit, type GitRun } from './exportOpen';
 import { pairDecision, updateFrameworkCommand, versionBelow } from '../core/frameworkPair';
@@ -25,7 +26,7 @@ const gitIn = (vault: string): GitRun => (args) => new Promise((res) => {
 });
 import { t } from '../i18n';
 import { Attention } from './attention';
-import { sessionKey } from '../core/attention';
+import { sessionKey } from '@the-aios/surface-core/attention';
 
 /* Where panel notes go. main.ts points this at the bus trail (the log an operator already sends);
    a hook rather than an import, so loading the panel never drags in the command bus. */
@@ -227,6 +228,7 @@ export class PanelHost {
 
   /** Unconditional — every existing caller keeps exactly the behaviour it had (a renderer that
    *  just reloaded needs the state whether or not it changed). It also records what was sent. */
+
   postState(): void {
     const snap = this.stateSnapshot();
     this.lastState = JSON.stringify(snap);
@@ -390,6 +392,8 @@ export class PanelHost {
     const paneOf = aios.paneOfSessions(aios.listRunningAgents().filter(aios.isOperatorSession));
     this.post({
       type: 'running',
+      /* #199: whether this framework can open a protected session (0.8.27 or later): the card's button opens one. */
+      protectedSession: hasProtectedSession(),
       /* Review blocker 6: liveness ("(ended)") is judged against EVERY registered session,
          never the filtered panel list — a session the panel hides is still alive in its tab. */
       alive: aios.listRunningAgents().map((a) => ({ id: a.sessionId, name: a.name })),

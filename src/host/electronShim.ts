@@ -94,6 +94,10 @@ export class FakeWebContents extends EventEmitter {
   isDestroyed(): boolean { return this.destroyed; }
   destroy(): void { this.destroyed = true; this.emit('destroyed'); }
   isLoading(): boolean { return false; }
+  /* No renderer process to lose: the page is the browser's, on the other end of the socket. */
+  isCrashed(): boolean { return false; }
+  reload(): void { /* client-side */ }
+  forcefullyCrashRenderer(): void { /* no renderer process */ }
   getURL(): string { return 'aios-host://renderer/index.html'; }
   focus(): void { /* no pixels */ }
   setWindowOpenHandler(): void { /* no pixels */ }

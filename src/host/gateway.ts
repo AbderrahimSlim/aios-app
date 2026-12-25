@@ -447,6 +447,9 @@ export class Gateway {
         return;
       }
       if (this.ptyOp(c, m)) return;
+      /* main lets only the contents a pty was spawned under drive it, and every pty is spawned under the
+         router's: which CLIENT may do so was decided just above. pty:live stays per client. */
+      if (/^pty:(write|resize|run|kill|record)$/.test(m.ch)) event.sender = this.router.wc;
       if (m.t === 'send') {
         try { ipcMain.emit(m.ch, event, ...m.a); } catch (e) { console.error(`[host] send ${m.ch}:`, e); }
         return;

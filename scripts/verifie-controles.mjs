@@ -21,7 +21,12 @@ const r = spawnSync('npm test', { cwd: process.env.AIOS_APP_ROOT || racine, enco
 const sortie = `${r.stdout ?? ''}${r.stderr ?? ''}`;
 const duree = Math.round((Date.now() - debut) / 1000);
 
-const compte = (cle) => Number(new RegExp(`^ℹ ${cle} (\\d+)`, 'm').exec(sortie)?.[1] ?? NaN);
+/* `npm test` joue deux suites (le paquet partagé, puis l'app) : on additionne les deux bilans, et un bilan
+   manquant veut dire qu'une suite n'a pas tourné. */
+const compte = (cle) => {
+  const n = [...sortie.matchAll(new RegExp(`^ℹ ${cle} (\\d+)`, 'gm'))].map((m) => Number(m[1]));
+  return n.length === 2 ? n[0] + n[1] : NaN;
+};
 const total = compte('tests');
 const echecs = [...new Set([...sortie.matchAll(/^\s*✖ (.+?) \([\d.]+m?s\)\s*$/gm)].map((m) => m[1]))];
 
