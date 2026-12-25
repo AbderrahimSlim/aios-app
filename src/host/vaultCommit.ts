@@ -26,5 +26,7 @@ export function vaultCommit(repo: string, files: string[], message: string, auth
   }
   const bash = resolveBash();
   if (!bash) return Promise.resolve('bash introuvable : aios-commit ne peut pas tourner');
-  return run(bash, [script.split(path.sep).join('/'), '-m', message, '--no-push', '--', ...rel]);
+  /* Relative to cwd: aios-commit takes only a `/…` $0 as absolute, so `C:/…` got the cwd prefixed to it
+     and the secret scanner was looked for under a path that does not exist. */
+  return run(bash, ['hooks/vault/aios-commit', '-m', message, '--no-push', '--', ...rel]);
 }

@@ -24,10 +24,10 @@ test('host commit: goes through the vault aios-commit, with its author, without 
   const r = repo();
   const script = path.join(r.dir, 'hooks', 'vault', 'aios-commit');
   fs.mkdirSync(path.dirname(script), { recursive: true });
-  fs.writeFileSync(script, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$GIT_AUTHOR_NAME" "$@" > called.txt\n');
+  fs.writeFileSync(script, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$0" "$GIT_AUTHOR_NAME" "$@" > called.txt\n');
   assert.equal(await vaultCommit(r.dir, [r.file], 'memory: x', author), null);
   assert.deepEqual(fs.readFileSync(path.join(r.dir, 'called.txt'), 'utf8').trim().split('\n'),
-    ['AIOS memory', '-m', 'memory: x', '--no-push', '--', 'vault/00 - notes/n.md']);
+    ['hooks/vault/aios-commit', 'AIOS memory', '-m', 'memory: x', '--no-push', '--', 'vault/00 - notes/n.md']);
 });
 
 test('host commit: a refusal comes back with the script\'s reason', async () => {
