@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { ViewHealth, VIEW_WAIT_MS, viewWaitMs, viewGoneReason } from '../main/viewHealth';
 
 test('a page is not ready until it says so, and stops being ready when it goes', () => {
@@ -105,4 +106,9 @@ test('a closed output never becomes an error dialog, and a test instance can nei
   assert.match(e2e, /process\.on\('uncaughtException'[^\n]*app\.exit\(70\)/);
   assert.match(e2e, /process\.ppid !== parent/);
   assert.match(e2e, /e2e-max-life-ms/);
+});
+
+test('a host has no page to say it is ready: the host says it, after loading main', () => {
+  const host = fs.readFileSync(path.join(__dirname, '../../src/host/main.ts'), 'utf8');
+  assert.match(host, /require\('\.\.\/main\/main'\);[\s\S]{0,400}viewHealth\.markReady\(\)/);
 });

@@ -74,6 +74,9 @@ async function start(): Promise<void> {
 
   /* The unmodified main process: registers its ~150 IPC handlers, the command bus, the panel host. */
   require('../main/main');
+  /* No page process on a host: nothing would ever send `shell:viewReady`, and the bus would dead-letter
+     every spawn, resume and send. The gateway takes them with or without a browser connected. */
+  (await import('../main/viewHealth')).viewHealth.markReady();
   setImmediate(() => app.markReady());
 
   /* Read-only bookkeeping (MyLittleCRM), when jarvis.json names its API: { "mylittlecrm": "http://127.0.0.1:3001/api" }. */
