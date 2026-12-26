@@ -65,7 +65,7 @@ control back to who had it. The view is a raw terminal (`renderer/web/watch.js`)
 ## Vault galaxy
 
 The toolbar's graph button draws the vault (`host:galaxy`, read only): a dot per note, a line per
-`[[wikilink]]`, a colour per folder; search, then click or Enter to open. `logs/` and backups are left out.
+`[[wikilink]]`, a colour per folder; search, then click or Enter to open. Drag to pan, wheel or pinch to zoom. `logs/` and backups are left out.
 
 ## Sessions outlive the host
 

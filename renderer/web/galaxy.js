@@ -1,5 +1,6 @@
 /* HOST MODE (browser) — the vault as a galaxy: one dot per note, one line per [[wikilink]], one colour per
-   folder. Read only: a click opens the note in the cockpit. Data: host:galaxy (src/host/galaxy.ts). */
+   folder, drawn as a nebula. Drag to pan, wheel or
+   pinch to zoom. Read only: a click opens the note in the cockpit. Data: host:galaxy (src/host/galaxy.ts). */
 (function () {
   'use strict';
   const ipc = window.__aiosIpc;
@@ -36,13 +37,13 @@
     box.id = 'aios-galaxy';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', 'Galaxie du coffre');
-    box.style.cssText = 'position:fixed;inset:0;z-index:2147482500;background:#0b0b0d;color:#ececee;font:13px system-ui,sans-serif;display:flex;flex-direction:column';
-    box.innerHTML = '<div style="display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid #26262c">'
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147482500;background:#05060f;color:#ececee;font:13px system-ui,sans-serif;display:flex;flex-direction:column';
+    box.innerHTML = '<div style="display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid #1c2140">'
       + '<strong>Galaxie du coffre</strong><span id="aios-galaxy-count" style="color:#93939c"></span>'
       + '<input id="aios-galaxy-search" type="search" placeholder="Chercher une note… (Entrée l’ouvre)" aria-label="Chercher une note" style="flex:1;min-width:0;max-width:420px;margin-left:auto;padding:6px 10px;border-radius:8px;border:1px solid #3d3d45;background:#121215;color:inherit">'
       + '<button id="aios-galaxy-close" type="button" style="padding:6px 14px;border-radius:8px;border:1px solid #3d3d45;background:#1a1a1f;color:inherit;cursor:pointer">Fermer</button></div>'
-      + '<div style="flex:1;min-height:0;position:relative"><canvas style="position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none"></canvas>'
-      + '<ul id="aios-galaxy-legend" style="position:absolute;left:10px;bottom:10px;margin:0;padding:8px 10px;list-style:none;background:#121215cc;border-radius:8px;max-height:45%;overflow:auto"></ul></div>';
+      + '<div style="flex:1;min-height:0;position:relative"><canvas style="position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none;background:radial-gradient(ellipse at 45% 45%,#171b3d 0%,#0b0d22 45%,#05060f 100%)"></canvas>'
+      + '<ul id="aios-galaxy-legend" style="position:absolute;left:10px;bottom:10px;margin:0;padding:8px 10px;list-style:none;background:#0e1224cc;border-radius:12px;max-height:45%;overflow:auto"></ul></div>';
     document.body.appendChild(box);
     box.querySelector('#aios-galaxy-close').addEventListener('click', close);
     box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
@@ -65,6 +66,17 @@
     const nodes = data.nodes.map((n, i) => ({ ...n, x: 14 * Math.sqrt(i + 1) * Math.cos(i * 2.4), y: 14 * Math.sqrt(i + 1) * Math.sin(i * 2.4), vx: 0, vy: 0, deg: 0 }));
     const links = data.links.map(([a, b]) => [nodes[a], nodes[b]]);
     for (const [a, b] of links) { a.deg++; b.deg++; }
+    /* One pre-drawn halo per folder colour: a gradient per note per frame would be slow. */
+    const halos = new Map(groups.map((g) => {
+      const c = document.createElement('canvas'), x = c.getContext('2d'), col = color(g);
+      c.width = c.height = 64;
+      const glow = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+      glow.addColorStop(0, col + 'aa'); glow.addColorStop(0.3, col + '44'); glow.addColorStop(1, col + '00');
+      x.fillStyle = glow; x.fillRect(0, 0, 64, 64);
+      return [g, c];
+    }));
+    /* Fixed starfield, in screen fractions. */
+    const stars = Array.from({ length: 220 }, (_, i) => [(i * 0.6180339887) % 1, (i * 0.7548776662) % 1, i % 11 === 0 ? 1.6 : 0.8]);
     let heat = 1;
     function step() {
       for (let i = 0; i < nodes.length; i++) {
@@ -107,20 +119,51 @@
       ctx.clearRect(0, 0, w, h);
       const found = new Set(matches());
       const near = new Set(hover ? links.flatMap(([a, b]) => (a === hover ? [b] : b === hover ? [a] : [])) : []);
+      ctx.fillStyle = 'rgba(200,210,255,.35)';
+      for (const [sx, sy, r] of stars) ctx.fillRect(sx * w, sy * h, r, r);
+      const at = new Map(nodes.map((n) => [n, toScreen(n)]));
+      const alpha = (n) => (found.size && !found.has(n) ? 0.2 : 1);
+      ctx.globalCompositeOperation = 'lighter';   // overlapping light adds up, as in a nebula
       for (const [a, b] of links) {
-        ctx.strokeStyle = a === hover || b === hover ? '#ff7a6c' : 'rgba(255,255,255,.14)';
-        ctx.beginPath(); ctx.moveTo(...toScreen(a)); ctx.lineTo(...toScreen(b)); ctx.stroke();
+        const hot = a === hover || b === hover, [ax, ay] = at.get(a), [bx, by] = at.get(b);
+        const blend = ctx.createLinearGradient(ax, ay, bx, by);
+        blend.addColorStop(0, color(a.group)); blend.addColorStop(1, color(b.group));
+        ctx.strokeStyle = blend; ctx.globalAlpha = hot ? 0.9 : 0.1;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
       }
-      ctx.font = '12px system-ui,sans-serif';
-      ctx.textAlign = 'center';
       for (const n of nodes) {
-        const [x, y] = toScreen(n), lit = n === hover || near.has(n) || found.has(n);
-        ctx.globalAlpha = (found.size && !found.has(n)) ? 0.2 : 1;
+        const [x, y] = at.get(n), g = radius(n) * (n === hover || near.has(n) || found.has(n) ? 7 : 4.5);
+        ctx.globalAlpha = alpha(n);
+        ctx.drawImage(halos.get(n.group), x - g, y - g, g * 2, g * 2);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      for (const n of nodes) {
+        const [x, y] = at.get(n), lit = n === hover || near.has(n) || found.has(n);
+        ctx.globalAlpha = alpha(n);
         ctx.fillStyle = color(n.group);
         ctx.beginPath(); ctx.arc(x, y, radius(n) + (lit ? 2 : 0), 0, 7); ctx.fill();
-        if (lit || cam.k > 1.4 || n.deg >= 8) { ctx.fillStyle = '#ececee'; ctx.fillText(n.name, x, y - radius(n) - 6); }
+      }
+      /* Names: the hovered one first, then lit ones, then the most linked; a name that would cover another is left out. */
+      ctx.font = '12px system-ui,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(4,6,14,.85)';
+      const rank = (n) => (n === hover ? 3 : found.has(n) ? 2 : near.has(n) ? 1 : 0);
+      const named = nodes.filter((n) => rank(n) || (!found.size && (cam.k > 1.4 || n.deg >= 8))).sort((a, b) => rank(b) - rank(a) || b.deg - a.deg);
+      const taken = [];
+      for (const n of named) {
+        const [x, y] = at.get(n), base = y - radius(n) - 6, half = ctx.measureText(n.name).width / 2 + 3;
+        const l = x - half, r = x + half, t = base - 11, u = base + 4;
+        if (taken.some(([l2, t2, r2, u2]) => l < r2 && r > l2 && t < u2 && u > t2)) continue;
+        taken.push([l, t, r, u]);
+        ctx.globalAlpha = 1;
+        ctx.strokeText(n.name, x, base);
+        ctx.fillStyle = '#e8ecff';
+        ctx.fillText(n.name, x, base);
       }
       ctx.globalAlpha = 1;
+      box.dataset.labels = String(taken.length);
     }
     function tick() {
       if (heat > 0.05) { step(); step(); fit(); draw(); frame = requestAnimationFrame(tick); } else frame = 0;
@@ -133,19 +176,53 @@
       const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
       return nodes.find((n) => { const [sx, sy] = toScreen(n); return Math.hypot(sx - x, sy - y) <= radius(n) + 5; }) || null;
     };
-    let drag = null;
-    canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, moved: false }; canvas.setPointerCapture(e.pointerId); });
+    /* One pointer drags (or taps); two pinch: the point between the fingers stays under them. */
+    const fingers = new Map();
+    let drag = null, pinch = null;
+    const zoom = (factor, clientX, clientY) => {
+      const r = canvas.getBoundingClientRect(), x = clientX - r.left - r.width / 2, y = clientY - r.top - r.height / 2;
+      const k = Math.max(0.1, Math.min(6, cam.k * factor));
+      cam.x += x / cam.k - x / k; cam.y += y / cam.k - y / k; cam.k = k;
+      touched = true;
+      box.dataset.zoom = String(k);
+    };
+    const spread = () => {
+      const [p, q] = [...fingers.values()];
+      return { d: Math.hypot(p.x - q.x, p.y - q.y) || 1, x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.size === 1) drag = { x: e.clientX, y: e.clientY, moved: false };
+      else { drag = null; pinch = fingers.size === 2 ? spread() : null; hover = null; }
+      canvas.setPointerCapture(e.pointerId);
+    });
     canvas.addEventListener('pointermove', (e) => {
-      if (drag) {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && fingers.size === 2) {
+        const now = spread();
+        cam.x -= (now.x - pinch.x) / cam.k; cam.y -= (now.y - pinch.y) / cam.k;
+        zoom(now.d / pinch.d, now.x, now.y);
+        pinch = now;
+      } else if (drag) {
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
         if (Math.abs(dx) + Math.abs(dy) > 3 || drag.moved) {
           drag.moved = touched = true; cam.x -= dx / cam.k; cam.y -= dy / cam.k; drag.x = e.clientX; drag.y = e.clientY;
         }
-      } else { hover = at(e); canvas.style.cursor = hover ? 'pointer' : 'grab'; }
+      } else if (!fingers.size) { hover = at(e); canvas.style.cursor = hover ? 'pointer' : 'grab'; }
       draw();
     });
-    canvas.addEventListener('pointerup', (e) => { const n = drag && !drag.moved ? at(e) : null; drag = null; if (n) openNote(n); });
-    canvas.addEventListener('wheel', (e) => { e.preventDefault(); touched = true; cam.k = Math.max(0.1, Math.min(6, cam.k * (e.deltaY < 0 ? 1.15 : 0.87))); draw(); }, { passive: false });
+    const lift = (e) => {
+      const n = e.type === 'pointerup' && drag && !drag.moved ? at(e) : null;
+      fingers.delete(e.pointerId);
+      drag = null;
+      pinch = fingers.size === 2 ? spread() : null;
+      /* The finger left after a pinch goes on dragging, and its lift is not a tap. */
+      if (fingers.size === 1) drag = { ...[...fingers.values()][0], moved: true };
+      if (n) openNote(n);
+    };
+    canvas.addEventListener('pointerup', lift);
+    canvas.addEventListener('pointercancel', lift);
+    canvas.addEventListener('wheel', (e) => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.15 : 0.87, e.clientX, e.clientY); draw(); }, { passive: false });
     search.addEventListener('input', draw);
     search.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
