@@ -53,7 +53,53 @@
     panel.insertBefore(el('div', { class: 'jv-orbwrap' }, orb), log);
     orb.setAttribute('aria-label', `Parler à ${NAME}`);
     mobileHost.append(panel);
-  } else document.body.append(orb, panel);
+  } else {
+    document.body.append(orb, panel);
+    movable();
+  }
+
+  /* The orb can be dragged anywhere on the page; its place is kept on this device and the panel follows it. */
+  function movable() {
+    const SIZE = 52, EDGE = 8;
+    const clamp = (v, max) => Math.max(EDGE, Math.min(max - EDGE, v));
+    let spot = null, drag = null, dragged = false;
+    try { spot = JSON.parse(localStorage.getItem('jarvis.orbSpot')); } catch { /* a damaged value: default corner */ }
+    function place() {
+      if (!spot) return;   // never moved: jarvis.css keeps it bottom left
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const x = clamp(spot.x, vw - SIZE), y = clamp(spot.y, vh - SIZE);
+      orb.style.left = x + 'px'; orb.style.top = y + 'px'; orb.style.bottom = 'auto';
+      const above = y > vh / 2, width = Math.min(420, vw - 32);
+      panel.style.left = Math.max(16, Math.min(vw - width - 16, x)) + 'px';
+      panel.style.top = above ? 'auto' : y + SIZE + 12 + 'px';
+      panel.style.bottom = above ? vh - y + 12 + 'px' : 'auto';
+      panel.style.maxHeight = Math.min(560, (above ? y : vh - y - SIZE) - 24) + 'px';
+    }
+    orb.style.touchAction = 'none';
+    orb.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const r = orb.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, x: e.clientX, y: e.clientY, moved: false };
+      dragged = false;
+      orb.setPointerCapture(e.pointerId);
+    });
+    orb.addEventListener('pointermove', (e) => {
+      if (!drag || (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6)) return;
+      drag.moved = true;
+      spot = { x: e.clientX - drag.dx, y: e.clientY - drag.dy };
+      place();
+    });
+    const drop = () => {
+      if (drag && drag.moved) { dragged = true; localStorage.setItem('jarvis.orbSpot', JSON.stringify(spot)); setTimeout(() => { dragged = false; }, 0); }
+      drag = null;
+    };
+    orb.addEventListener('pointerup', drop);
+    orb.addEventListener('pointercancel', drop);
+    /* The click that ends a drag must not also open the panel: caught before the handler below. */
+    orb.addEventListener('click', (e) => { if (dragged) { dragged = false; e.stopImmediatePropagation(); } });
+    window.addEventListener('resize', place);
+    place();
+  }
 
   const setOrb = (s) => { orb.className = s || ''; };
   const scroll = () => { log.scrollTop = log.scrollHeight; };

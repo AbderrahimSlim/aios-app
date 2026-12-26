@@ -89,7 +89,7 @@ card do not see it until it is reopened.
 ## Jarvis (plan phase 2)
 
 A voice conductor runs inside the host (`src/jarvis/`); the page gets an orb at the bottom left
-(`Alt+J`). It is one persistent Claude Code session (`claude -p` over stream-json; latest Sonnet,
+(`Alt+J`), which can be dragged elsewhere (the place is kept per device). It is one persistent Claude Code session (`claude -p` over stream-json; latest Sonnet,
 effort high, `bypassPermissions`) in its own workspace `~/.aios/host/jarvis/`, which holds its persona
 (`CLAUDE.md`, editable, kept on update) and the only settings it loads (`--setting-sources project`,
 `--strict-mcp-config`): global hooks and MCP servers are never loaded, nothing global is written. It
