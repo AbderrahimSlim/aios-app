@@ -8,9 +8,8 @@
  * chat view never talks to Claude itself, it only reads along.
  *
  * Format, as verified against live transcripts (one JSON object per line):
- *  - `user` / `assistant` / `system` carry the conversation, plus ONE kind of `attachment`: a
- *    `queued_command` of human origin, which is how a message typed during a running turn is
- *    recorded (see onQueued). Every other attachment and the rest (api-request, api-request-blob, last-prompt, custom-title, agent-name, mode, permission-mode,
+ *  - `user` / `assistant` / `system` carry the conversation. Everything else (other attachments,
+ *    api-request, api-request-blob, last-prompt, custom-title, agent-name, mode, permission-mode,
  *    file-history-snapshot, queue-operation, …) is bookkeeping and is dropped before parsing.
  *    Those bookkeeping lines start with `{"type":…`; the three we want do NOT (their first key is
  *    `parentUuid`), which is what lets us skip the large api-request blobs without parsing them.
@@ -20,6 +19,9 @@
  *  - a `user` line has `message.content` as a string (what the operator typed, or an injected
  *    prompt) or as blocks: `tool_result` (the answer to a tool_use, `is_error` flags a failure) or
  *    `text` (a typed prompt with attachments, or the `[Request interrupted by user]` marker).
+ *  - a message sent WHILE a turn runs, when Claude Code takes it in the middle of that turn, has no `user` line at all: it is
+ *    an `attachment` of type `queued_command` (#428). The same type carries what nobody typed; which one is the operator's
+ *    is decided by @the-aios/surface-core/midTurn, for this reader and for the bus.
  *  - `isMeta`, `isCompactSummary`, `isSidechain` and the `<system-reminder>` / `<local-command-*>` wrappers mark text
  *    the operator did not write and should not see as a bubble.
  *  - the end of a turn is written as `system` with subtype `turn_duration` (and usually a
@@ -29,6 +31,7 @@
  * tokens are only reported when the message really carried an input-side count.
  */
 
+import { midTurnMessage } from '@the-aios/surface-core/midTurn';
 import { summarizeTool } from './chatEvents';
 
 // ── the contract with the renderer ──────────────────────────────────────────
@@ -358,24 +361,6 @@ export function createTranscriptTracker(): TranscriptTracker {
     setTurn(!closes, u);
   }
 
-  /* A message the operator typed WHILE a turn was running is not written as a `user` line: Claude Code absorbs it into
-     the turn and records it as an `attachment` of type `queued_command` (origin human). Without this the chat never
-     showed it, though the session received it. Only a human prompt counts: a queued task notification or a command
-     queued by a program is not the operator's words. It does not open a turn: one is already running. */
-  function onQueued(d: Obj, u: TranscriptUpdate): void {
-    const a = isObj(d.attachment) ? d.attachment : undefined;
-    if (!a || a.type !== 'queued_command') return;
-    if (!isObj(a.origin) || a.origin.kind !== 'human') return;
-    if (a.commandMode !== undefined && a.commandMode !== 'prompt') return;
-    const uuid = str(d.uuid);
-    const raw = str(a.prompt);
-    if (!uuid || !raw) return;
-    const r = userText(raw);
-    if (!r || r.role !== 'user') return;
-    const ts = str(d.timestamp);
-    u.items.push({ uuid, role: 'user', text: r.text, ...(ts ? { ts } : {}) });
-  }
-
   function onUser(d: Obj, u: TranscriptUpdate): void {
     if (d.isMeta === true) return;      // skill bodies, auto-continuations, caveats: injected, not typed
     if (d.isCompactSummary === true) return;   // the summary a compaction leaves for the model: a user line nobody typed
@@ -438,6 +423,23 @@ export function createTranscriptTracker(): TranscriptTracker {
       u.items.push({ uuid, role: r.role, text: r.text, ...(ts ? { ts } : {}) });
       setTurn(r.role === 'user', u);
     }
+  }
+
+  /** A message the operator sent during a turn, taken in before the turn ended (#428). Shown where Claude read it. */
+  function onQueued(d: Obj, u: TranscriptUpdate): void {
+    const message = midTurnMessage(d);   // whose message it is: one rule, shared with the bus
+    const uuid = str(d.uuid);
+    if (message === null || !uuid) return;
+    const blocks: Obj[] = typeof message === 'string' ? [{ type: 'text', text: message }] : message.filter(isObj);
+    let raw = blocks.map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(Boolean).join('\n');
+    /* An image shows as "[Image #N]", the way a `user` line writes it. If only the picture's block is there, the mark is added. */
+    const images = blocks.filter((b) => b.type === 'image').length;
+    if (images && !/\[Image #\d+\]/.test(raw)) raw = Array.from({ length: images }, (_, i) => `[Image #${i + 1}]`).join(' ') + (raw ? ' ' + raw : '');
+    const r = userText(raw);
+    if (r?.role !== 'user') return;
+    const ts = str(d.timestamp);
+    u.items.push({ uuid, role: 'user', text: r.text, ...(ts ? { ts } : {}) });
+    setTurn(true, u);     // it was read inside a turn, which goes on
   }
 
   function onSystem(d: Obj, u: TranscriptUpdate): void {
