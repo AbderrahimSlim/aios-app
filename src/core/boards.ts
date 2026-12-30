@@ -154,8 +154,7 @@ export function boardRelPath(urlPathname: string): string | null {
  *  if it is ever loaded outside the card's frame. Only the board's own origin is allowed, for the
  *  three resource kinds a static page needs; everything else (network, file:, other boards, frames,
  *  forms, scripts) falls to default-src 'none'. */
-export function boardCsp(name: string): string {
-  const self = boardOrigin(name);
+export function boardCsp(name: string, self: string = boardOrigin(name)): string {
   return [
     "default-src 'none'",
     `img-src ${self} data:`,
@@ -167,10 +166,10 @@ export function boardCsp(name: string): string {
   ].join('; ');
 }
 
-export function boardResponseHeaders(name: string, mime: string): Record<string, string> {
+export function boardResponseHeaders(name: string, mime: string, self?: string): Record<string, string> {
   return {
     'Content-Type': mime,
-    'Content-Security-Policy': boardCsp(name),
+    'Content-Security-Policy': boardCsp(name, self),
     'X-Content-Type-Options': 'nosniff',
     'X-DNS-Prefetch-Control': 'off',      // CSP does not govern DNS prefetch; a lookup is still a way out
     'Referrer-Policy': 'no-referrer',

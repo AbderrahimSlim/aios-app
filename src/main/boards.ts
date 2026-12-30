@@ -85,7 +85,7 @@ const refuse = (status: number): Response => new Response(null, { status, header
  * Serve one request. Exported so the isolation test drives the SAME function the App installs.
  * `onServe` is a test hook: it is told every path that was actually read from disk.
  */
-export async function serveBoardRequest(req: Request, onServe?: (file: string) => void): Promise<Response> {
+export async function serveBoardRequest(req: Request, onServe?: (file: string) => void, self?: string): Promise<Response> {
   if (req.method !== 'GET') return refuse(405);
   let url: URL;
   try { url = new URL(req.url); } catch { return refuse(400); }
@@ -120,7 +120,7 @@ export async function serveBoardRequest(req: Request, onServe?: (file: string) =
   } catch { return refuse(404); }
   finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* closed */ } } }
   onServe?.(real);
-  return new Response(new Uint8Array(body), { status: 200, headers: boardResponseHeaders(name, mime) });
+  return new Response(new Uint8Array(body), { status: 200, headers: boardResponseHeaders(name, mime, self) });
 }
 
 /**

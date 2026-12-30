@@ -20,6 +20,8 @@ import { buildGalaxy } from './galaxy';
 import { NodeBroker } from './nodes';
 import { asClientMsg, decode, encode, HostMsg, LIMITS, PROTOCOL_VERSION } from './protocol';
 import { listSessions, safeHost, safeNext } from './mobile';
+import { BOARD_SCHEME } from '../core/boards';
+import { serveBoardRequest } from '../main/boards';
 
 const COOKIE = 'aios_host';
 /* SameSite=Lax, not Strict: Strict withholds the cookie when the page is opened from a link on another site
@@ -280,6 +282,8 @@ export class Gateway {
   private readonly clients = new Set<Client>();
   private readonly epoch = crypto.randomBytes(6).toString('hex');
   private seq = 0;
+  /** Path key of the sidebar boards: their sandboxed frames send no cookie, so the URL is the capability. */
+  private readonly boardKey = crypto.randomBytes(16).toString('hex');
   private server!: http.Server;
   private readonly router: PtyRouter;
   /** aios-brain, when started: its setup page is served here (tailnet, paired devices). */
@@ -461,7 +465,7 @@ export class Gateway {
       if (!h) { this.out(c, { t: 'res', id, ok: false, e: `No handler registered for '${ch}'` }); return; }
       c.inflight++;
       Promise.resolve().then(() => h(event, ...a)).then(
-        (v) => this.out(c, { t: 'res', id, ok: true, v }),
+        (v) => this.out(c, { t: 'res', id, ok: true, v: ch === 'boards:list' ? this.webBoards(v) : v }),
         (err) => this.out(c, { t: 'res', id, ok: false, e: String((err && err.message) || err) }),
       ).finally(() => { c.inflight--; });
     });
@@ -597,6 +601,8 @@ export class Gateway {
     try { url = new URL(req.url || '/', 'http://host'); } catch { res.writeHead(400); res.end(); return; }
     const secure = !isLoopbackHost(req.headers.host);
     const headers = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' };
+
+    if (url.pathname.startsWith('/board/')) return this.board(req, url, res, headers);
 
     if (url.pathname === '/pair') {
       /* The pairing page must NOT be served with `Referrer-Policy: no-referrer`: under that policy a browser
@@ -842,6 +848,23 @@ ${step(false, '3. Ajouter le connecteur dans Claude', `<p>claude.ai → Paramèt
 
   /** The voice assistant's display name (jarvis/identity.ts). */
   private get assistant(): string { return this.opts.assistant || 'Jarvis'; }
+
+  /* The `aios-board:` protocol does not exist in a browser: the same function serves the cards over HTTP,
+     with the CSP narrowed to this one board's folder. */
+  private async board(req: http.IncomingMessage, url: URL, res: http.ServerResponse, headers: Record<string, string>): Promise<void> {
+    const m = /^\/board\/([0-9a-f]{32})\/([0-9a-f]+)(\/.*)$/.exec(url.pathname);
+    const host = safeHost(req.headers.host);
+    if (!m || !host || !crypto.timingSafeEqual(Buffer.from(m[1]!), Buffer.from(this.boardKey))) { res.writeHead(404, headers); res.end(); return; }
+    const self = `${host}/board/${this.boardKey}/${m[2]}/`;
+    const r = await serveBoardRequest(new Request(`${BOARD_SCHEME}://${m[2]}${m[3]}`, { method: req.method }), undefined, self);
+    res.writeHead(r.status, { ...headers, ...Object.fromEntries(r.headers) });
+    res.end(Buffer.from(await r.arrayBuffer()));
+  }
+
+  /** boards:list as a browser can load it. */
+  private webBoards(v: unknown): unknown {
+    return (v as Array<{ url: string }>).map((b) => ({ ...b, url: b.url.replace(`${BOARD_SCHEME}://`, `/board/${this.boardKey}/`) }));
+  }
 
   private text(res: http.ServerResponse, type: string, body: string): void {
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
